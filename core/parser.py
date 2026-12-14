@@ -172,6 +172,54 @@ def estimate_duration(events, bpm):
     return total
 
 
+def sheet_timeline(events, bpm, cfg=None):
+    """Predicted note timeline for the UI visualizer — NEVER used for
+    playback. Mirrors SheetEngine's absolute-deadline math (tempo, rests,
+    gap, swing) so falling notes land when the engine presses them.
+    Human-feel jitter is random and isn't modelled; the UI re-syncs on
+    every sheet_event instead.
+
+    Returns {'events_t': [sec per event index], 'notes': [{'t','keys','d'}],
+             'duration': sec}. `d` is a DISPLAY length: normal notes are
+    drawn ringing for most of their step even though the physical press
+    is ~25ms."""
+    cfg = cfg or {}
+    sustain = cfg.get('sustain', 1.0)
+    gap     = cfg.get('gap', 1.0)
+    swing   = cfg.get('swing', 0.0) / 100.0
+    interval  = 60.0 / max(1, bpm)
+    base_hold = min(0.025, interval * 0.4)
+    t = 0.0
+    swing_tog = 0
+    events_t, notes = [], []
+    for ev in events:
+        et = ev.get('type')
+        events_t.append(round(t, 4))
+        if et == 'tempo':
+            interval  = 60.0 / max(1, ev.get('bpm', bpm))
+            base_hold = min(0.025, interval * 0.4)
+            continue
+        if et == 'bar':
+            continue
+        if et == 'rest':
+            t += ev.get('len', 1.0) * interval * gap
+            continue
+        art  = ev.get('art', 'normal')
+        step = ev.get('advance_beats', 1.0) * interval * gap
+        if swing > 0:
+            step *= (1.0 + swing) if swing_tog % 2 == 0 else (1.0 - swing)
+            swing_tog += 1
+        if art in ('hold', 'fermata'):
+            d = ev.get('hold_beats', 1.0) * interval * sustain
+        elif art == 'staccato':
+            d = max(0.05, step * 0.3)
+        else:
+            d = max(base_hold * sustain, step * 0.85)
+        notes.append({'t': t, 'keys': list(ev.get('keys', [])), 'd': d})
+        t += step
+    return {'events_t': events_t, 'notes': notes, 'duration': t}
+
+
 def format_time(seconds):
     """Format seconds as M:SS."""
     if seconds is None or seconds < 0:

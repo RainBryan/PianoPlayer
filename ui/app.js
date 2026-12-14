@@ -10,17 +10,22 @@ const state = {
   filter:   'all',          // 'all' | 'favorites' | 'sheet' | 'midi'
   search:   '',
   selected: -1,
-  current:  null,
+  current:  null,           // full record of the SELECTED song
   settings: null,
   appInfo:  null,
   filtered: [],
   queue:    [],
   playing:  false,
   paused:   false,
-  playingKind: null,    // 'sheet' | 'midi' | null
-  startedAt: 0,         // performance.now() when started
-  pausedAt:  0,         // performance.now() of last pause (0 if not paused)
-  pauseAcc:  0,         // accumulated pause duration in ms
+  playingKind:  null,       // 'sheet' | 'midi' | null
+  playingIndex: -1,         // song index the engine is playing
+  countingDown: false,
+  page: 'play',
+  update: null,             // last check_for_updates result
+  updateBusy: false,        // download/install in flight
+  compact: false,           // window is in compact (over-the-game) mode
+  popSection: 'appearance', // last-viewed Settings/Help popout section
+  nativeDialog: false,      // a native file dialog is open (ignore blur)
 };
 
 const el = {};
@@ -118,21 +123,40 @@ function showAlert(title, message = '') {
   });
 }
 
+/* ─── Toasts ─────────────────────────────────────────────────────────── */
+function showToast(text, kind = '', ms = 2600) {
+  if (!el['toasts']) return;
+  const t = document.createElement('div');
+  t.className = 'toast' + (kind ? ' ' + kind : '');
+  t.textContent = text;
+  el['toasts'].appendChild(t);
+  // keep at most 3 on screen
+  while (el['toasts'].children.length > 3) el['toasts'].firstChild.remove();
+  setTimeout(() => {
+    t.classList.add('out');
+    setTimeout(() => t.remove(), 320);
+  }, ms);
+}
+
 /* ─── Boot ───────────────────────────────────────────────────────────── */
 document.addEventListener('DOMContentLoaded', () => {
   cacheDom();
   setupUiOnlyListeners();
+  initViz();
   waitForApi().then(boot).catch(showApiError);
 });
 
 function cacheDom() {
   const ids = [
-    'lib-count', 'search-input', 'song-list',
+    'lib-count', 'search-input', 'song-list', 'list-empty',
     'btn-new-song', 'btn-import-midi',
-    'btn-min', 'btn-close',
+    'btn-min', 'btn-close', 'btn-pin', 'btn-update-badge',
+    'nav', 'nav-indicator', 'brand-version',
     'status-dot', 'status-text', 'title-text', 'title-meta', 'title-fav',
-    'sheet-view', 'midi-view', 'empty-view', 'midi-roll', 'np-strip',
-    'bb-title', 'bb-sub', 'btn-play', 'btn-stop', 'btn-next',
+    'hero-kind', 'stage', 'stage-label', 'strip-host', 'np-strip',
+    'viz-host', 'viz-canvas', 'empty-view',
+    'viz-layout-seg', 'viz-keys-seg',
+    'bottom-bar', 'bb-title', 'bb-sub', 'btn-play', 'btn-stop', 'btn-next',
     'bb-play-icon', 'bb-pause-icon',
     'progress-fill', 'elapsed', 'duration',
     'played-count', 'total-count', 'countdown-label',
@@ -144,6 +168,8 @@ function cacheDom() {
     'theme-segmented', 'theme-grid',
     'accent-picker', 'accent-hex', 'accent-reset',
     'custom-accent-section',
+    'tg-reduce-motion', 'set-viz-layout', 'set-viz-keys', 'tg-key-labels',
+    'tg-on-top',
     'cd-minus', 'cd-val', 'cd-plus',
     'gap-minus', 'gap-val', 'gap-plus',
     'queue-list', 'queue-empty', 'queue-picker',
@@ -151,12 +177,19 @@ function cacheDom() {
     'path-data', 'path-midi', 'btn-open-data', 'btn-open-midi',
     'hk-play', 'hk-pause', 'hk-stop',
     'hk-play-btn', 'hk-pause-btn', 'hk-stop-btn', 'hk-error',
-    'about-version',
+    'about-card', 'about-version',
     'update-status', 'update-dot', 'update-text',
-    'update-actions', 'btn-update-download', 'btn-update-check',
-    'countdown-overlay', 'countdown-number',
+    'update-progress', 'update-progress-fill', 'update-progress-text',
+    'update-actions', 'btn-update-install', 'btn-update-download',
+    'btn-update-check',
+    'countdown-overlay', 'countdown-number', 'countdown-arc',
+    'toasts',
     'midi-modal', 'mm-close', 'mm-cancel', 'mm-confirm',
     'mm-name', 'mm-stats', 'mm-songname', 'mm-transpose', 'mm-transpose-val',
+    'btn-help', 'btn-settings', 'btn-compact', 'btn-prev', 'compact-title',
+    'popout', 'popout-backdrop', 'popout-close', 'popout-nav', 'pn-update-dot',
+    'tg-compact-playing', 'compact-tabs', 'compact-queue', 'cq-list',
+    'cq-empty', 'cq-count',
   ];
   for (const id of ids) el[id] = document.getElementById(id);
   el.editSheet = document.getElementById('edit-sheet');
@@ -193,11 +226,12 @@ function waitForApi() {
 
 function showApiError(err) {
   console.error('[pianoplayer]', err);
+  document.body.classList.remove('booting');
   const banner = document.createElement('div');
   banner.style.cssText =
-    'position:fixed;top:48px;left:24px;right:24px;'
-    + 'padding:14px 18px;border-radius:8px;'
-    + 'background:#ff5a67;color:#fff;font:13px Inter,system-ui;'
+    'position:fixed;top:56px;left:24px;right:24px;'
+    + 'padding:14px 18px;border-radius:10px;'
+    + 'background:#e5484d;color:#fff;font:13px Inter,system-ui;'
     + 'z-index:9999;box-shadow:0 8px 32px rgba(0,0,0,.4);';
   banner.textContent = 'Backend connection failed: ' + err.message;
   document.body.appendChild(banner);
@@ -222,28 +256,53 @@ async function boot() {
   if (preset === 'custom' && state.settings.accent) {
     applyAccent(state.settings.accent);
   }
+  applyReduceMotion(!!state.settings.reduce_motion);
+  vizThemeChanged();
+
+  // Visualizer preferences
+  if (Array.isArray(state.appInfo.piano_keys)) {
+    viz.chars = state.appInfo.piano_keys;
+  }
+  viz.layout = state.settings.viz_layout === 'roll' ? 'roll' : 'waterfall';
+  viz.keys   = ['piano', 'glow', 'both'].includes(state.settings.viz_keys)
+                 ? state.settings.viz_keys : 'both';
+  viz.labels = state.settings.key_labels !== false;
+  syncVizControls();
+  setToggle(el['tg-on-top'], !!state.settings.always_on_top);
+  setToggle(el['tg-compact-playing'],
+            state.settings.compact_while_playing !== false);
+  document.body.dataset.ctab = 'queue';
+  el['btn-pin'].setAttribute('aria-pressed',
+    state.settings.always_on_top ? 'true' : 'false');
 
   el['cd-val'].textContent  = (state.settings.countdown ?? 3) + 's';
   el['gap-val'].textContent = (state.settings.autoplay_gap ?? 2) + 's';
   el['path-data'].textContent = state.appInfo.data_dir;
   el['path-midi'].textContent = state.appInfo.midi_dir;
   el['about-version'].textContent = 'v' + state.appInfo.version;
+  el['brand-version'].textContent = 'v' + state.appInfo.version;
 
   setupListeners();
   setupEngineEvents();
-  refreshLibrary();
+  refreshLibrary(true);
   refreshQueueUI();
-  initMidiRoll();
   syncThemeSegmented(state.settings.theme || 'system');
   refreshHotkeyUI(await window.pywebview.api.get_hotkeys());
+  renderSelectedSong();
+
+  document.body.classList.remove('booting');
+  moveNavIndicator();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(moveNavIndicator);
+  }
 
   // Kick off a non-blocking update check (don't await — UI is interactive
   // immediately, the result updates the About card when it arrives)
-  checkForUpdates();
+  checkForUpdates(true);
 }
 
 /* ─── Library ─────────────────────────────────────────────────────────── */
-function refreshLibrary() {
+function refreshLibrary(animate = false) {
   const q = state.search.toLowerCase();
   state.filtered = state.songs.map((s, i) => i).filter(i => {
     const s = state.songs[i];
@@ -255,15 +314,25 @@ function refreshLibrary() {
   });
 
   el['song-list'].innerHTML = '';
-  for (const i of state.filtered) {
+  state.filtered.forEach((i, n) => {
     const s = state.songs[i];
     const item = document.createElement('div');
     item.className = 'song-item' + (s.kind === 'midi' ? ' midi' : '')
-                                 + (i === state.selected ? ' active' : '');
+      + (i === state.selected ? ' active' : '')
+      + (state.playing && i === state.playingIndex ? ' playing' : '')
+      + (animate ? ' anim-in' : '');
+    if (animate) item.style.animationDelay = Math.min(n, 24) * 18 + 'ms';
     item.dataset.index = i;
+    item.setAttribute('role', 'option');
     item.innerHTML = `
-      <span class="song-icon">${s.kind === 'midi' ? '♬' : '♪'}</span>
+      <span class="song-icon">
+        <span class="glyph">${s.kind === 'midi' ? '♬' : '♪'}</span>
+        <span class="eq"><i></i><i></i><i></i></span>
+      </span>
       <span class="song-name"></span>
+      <button class="song-q ${state.queue.includes(i) ? 'in-queue' : ''}"
+              title="${state.queue.includes(i) ? 'Remove from queue' : 'Add to queue'}">
+        ${state.queue.includes(i) ? '✓' : '+'}</button>
       <button class="song-fav ${s.favorite ? 'is-fav' : ''}"
               title="${s.favorite ? 'Remove from favorites' : 'Add to favorites'}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -273,8 +342,16 @@ function refreshLibrary() {
       </button>`;
     item.querySelector('.song-name').textContent = s.name;
     item.addEventListener('click', (e) => {
-      if (e.target.closest('.song-fav')) return;
+      if (e.target.closest('.song-fav, .song-q')) return;
       selectSong(i);
+    });
+    item.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.song-fav, .song-q')) return;
+      selectSong(i).then(play);
+    });
+    item.querySelector('.song-q').addEventListener('click', async (e) => {
+      e.stopPropagation();
+      await toggleQueued(i);
     });
     item.querySelector('.song-fav').addEventListener('click',
       async (e) => {
@@ -288,8 +365,10 @@ function refreshLibrary() {
         }
       });
     el['song-list'].appendChild(item);
-  }
+  });
   el['lib-count'].textContent = state.filtered.length;
+  el['list-empty'].style.display =
+    state.filtered.length || !state.songs.length ? 'none' : '';
   refreshQueuePicker();
 }
 
@@ -302,18 +381,17 @@ async function selectSong(i) {
 
 function renderSelectedSong() {
   const s = state.current;
-  if (!s) {
+  const swap = el['title-text'];
+  swap.classList.remove('swap'); void swap.offsetWidth; swap.classList.add('swap');
+
+  if (!s || s._index === undefined || s._index < 0) {
     el['title-text'].textContent = 'No song selected';
     el['title-meta'].textContent = 'Choose a song from the library';
     el['title-fav'].style.display = 'none';
-    el['bb-title'].textContent = 'No song selected';
-    el['bb-sub'].textContent = '—';
-    el['played-count'].textContent = '0';
-    el['total-count'].textContent  = '0';
-    el['elapsed'].textContent      = '0:00';
-    el['duration'].textContent     = '0:00';
-    setProgress(0);
-    showStage('empty-view');
+    el['hero-kind'].textContent = 'Library';
+    el['hero-kind'].className = 'kind-badge';
+    if (!state.playing) setVizSong(null);
+    renderTransportInfo();
     return;
   }
 
@@ -322,47 +400,49 @@ function renderSelectedSong() {
 
   const isMidi = s.kind === 'midi';
   el['title-text'].textContent = s.name;
-
+  el['hero-kind'].textContent = isMidi ? 'MIDI' : 'Sheet';
+  el['hero-kind'].className = 'kind-badge ' + (isMidi ? 'midi' : 'sheet');
+  const dur = formatTime(s._duration_seconds || 0);
   if (isMidi) {
-    const clusters = s._cluster_count || 0;
-    const dur = formatTime(s._duration_seconds || 0);
     el['title-meta'].textContent =
-      `${clusters} clusters · ${dur} · MIDI`;
-    el['bb-title'].textContent = s.name;
-    el['bb-sub'].textContent   = `${clusters} clusters · MIDI`;
-    el['total-count'].textContent = clusters;
-    el['duration'].textContent    = dur;
-    el['played-count'].textContent = '0';
-    el['elapsed'].textContent      = '0:00';
-    setProgress(0);
-    showStage('midi-view');
-    rollState.payload = s._midi_roll;
-    requestAnimationFrame(() => {
-      resizeMidiRoll();
-      drawMidiRoll(rollState.payload);
-    });
+      `${s._cluster_count || 0} clusters · ${dur} · original MIDI timing`;
   } else {
-    const notes = s._notes_count || 0;
-    const dur = formatTime(s._duration_seconds || 0);
     el['title-meta'].textContent =
-      `${notes} notes · ${s._chord_count || 0} chords · ${s.bpm} BPM`;
-    el['bb-title'].textContent = s.name;
-    el['bb-sub'].textContent   = `${notes} notes · ${s.bpm} BPM`;
-    el['total-count'].textContent = notes;
-    el['duration'].textContent    = dur;
-    el['played-count'].textContent = '0';
-    el['elapsed'].textContent      = '0:00';
-    setProgress(0);
-    showStage('sheet-view');
-    renderSheetStrip(s);
+      `${s._notes_count || 0} notes · ${s._chord_count || 0} chords · `
+      + `${s.bpm} BPM · ${dur}`;
   }
 
+  // While a song is playing, the stage keeps showing THAT song.
+  if (!state.playing && !state.countingDown) setVizSong(s);
+  renderTransportInfo();
   syncEditorToSong(s);
 }
 
-function showStage(which) {
-  for (const id of ['empty-view', 'sheet-view', 'midi-view']) {
-    el[id].classList.toggle('show', id === which);
+/* Bottom bar shows the playing song while playing, else the selection. */
+function renderTransportInfo() {
+  const s = (state.playing || state.countingDown) && viz.song
+    ? viz.song : state.current;
+  if (!s || s._index === undefined || s._index < 0) {
+    el['bb-title'].textContent = 'No song selected';
+    el['bb-sub'].textContent = '—';
+    el['total-count'].textContent = '0';
+    el['duration'].textContent = '0:00';
+    if (!state.playing) { el['played-count'].textContent = '0'; resetProgress(); }
+    return;
+  }
+  const isMidi = s.kind === 'midi';
+  el['bb-title'].textContent = s.name;
+  el['total-count'].textContent = isMidi ? (s._cluster_count || 0)
+                                         : (s._notes_count || 0);
+  el['duration'].textContent = formatTime(s._duration_seconds || 0);
+  if (state.playing) {
+    el['bb-sub'].textContent = state.paused ? 'paused'
+      : (state.queue.length ? `playing · queue of ${state.queue.length}`
+                            : 'playing');
+  } else {
+    el['bb-sub'].textContent = isMidi ? 'MIDI · ready' : `Sheet · ${s.bpm} BPM`;
+    el['played-count'].textContent = '0';
+    resetProgress();
   }
 }
 
@@ -405,18 +485,21 @@ function renderSheetStrip(song) {
   el['np-strip'].innerHTML = '';
   el['np-strip'].style.transform = '';     // reset scroll
   sheetStrip = { tokens: [], activeIdx: -1 };
+  if (!song || song.kind === 'midi') return;
 
   // Preferred: event-aligned tokens from the bridge (index i from
   // sheet_event maps 1:1, even with repeats expanded).
   if (Array.isArray(song._strip_tokens) && song._strip_tokens.length) {
+    const frag = document.createDocumentFragment();
     for (const tok of song._strip_tokens) {
       const span = document.createElement('span');
       span.className = 'np-token'
         + (tok.cls && tok.cls !== 'note' ? ' ' + tok.cls : '');
       span.textContent = tok.t;
-      el['np-strip'].appendChild(span);
+      frag.appendChild(span);
       sheetStrip.tokens.push(span);
     }
+    el['np-strip'].appendChild(frag);
     return;
   }
 
@@ -453,292 +536,832 @@ function setSheetActive(idx) {
   strip.style.transform = `translateX(${-Math.max(0, targetX)}px)`;
 }
 
-/* ─── MIDI roll ──────────────────────────────────────────────────────── */
-let rollCtx = null;
-let rollDPR = 1;
-const rollState = {
-  notes: [], rich: [], duration: 0,
-  w: 0, h: 0,
-  playheadT: 0,
-  virtT0: 0,
-  pausedAt: 0,
-  anim: null,
-  payload: null,
+function resetSheetStrip() {
+  sheetStrip.tokens.forEach(t => t.classList.remove('active', 'recent'));
+  sheetStrip.activeIdx = -1;
+  if (el['np-strip']) el['np-strip'].style.transform = '';
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   VISUALIZER
+   One canvas draws the whole stage. Two layouts × three keyboard styles:
+     layout  'waterfall'  notes fall onto a horizontal keyboard
+             'roll'       FL-Studio style: notes slide left past a playhead,
+                          vertical keyboard / text gutter on the left
+     keys    'piano'      real piano keys that press down
+             'glow'       no key graphics — glowing hit line, light beams,
+                          text-only C labels
+             'both'       piano keys + glow effects
+   Notes come from song._roll (bridge.roll_payload) sorted by start time.
+   The song clock (seconds) starts at 'started', pauses/resumes with the
+   engine, pre-rolls through the countdown, and gently re-syncs on every
+   sheet_event / midi_event so drawn notes land when keys are pressed.
+   ═══════════════════════════════════════════════════════════════════════════ */
+const PIANO_LOW = 36, PIANO_HIGH = 96;              // Roblox 61-key range
+const BLACK_PC = [false, true, false, true, false, false,
+                  true, false, true, false, true, false];
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F',
+                    'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const isBlack  = (m) => BLACK_PC[((m % 12) + 12) % 12];
+const noteName = (m) => NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
+
+const viz = {
+  canvas: null, ctx: null, dpr: 1, w: 0, h: 0,
+  song: null,          // full record of the song on stage
+  roll: null,          // song._roll
+  layout: 'waterfall', keys: 'both', labels: true,
+  chars: [],           // Roblox key char per pitch (from app_info)
+  C: {},               // cached theme colors
+  g: null,             // cached geometry for the current layout/size
+  anim: 0, lastTs: 0,
+  particles: [],
+  level: new Map(),    // midi pitch -> light level 0..1 (fades on release)
+  activePrev: new Set(),
+  lastSec: -1,         // last whole second written to #elapsed
 };
 
-function initMidiRoll() {
-  rollDPR = window.devicePixelRatio || 1;
-  window.addEventListener('resize', () => {
-    if (el['midi-view'].classList.contains('show')) {
-      resizeMidiRoll();
-      drawMidiRoll();
-    }
-  });
+/* ── Song clock ── */
+const clock = { base: 0, at: 0, running: false };
+function clockNow() {
+  return clock.running
+    ? clock.base + (performance.now() - clock.at) / 1000
+    : clock.base;
+}
+function clockSet(t, running) {
+  clock.base = t; clock.at = performance.now(); clock.running = running;
+}
+function clockPause()  { clock.base = clockNow(); clock.running = false; }
+function clockResume() { clock.at = performance.now(); clock.running = true; }
+function clockNudge(delta) { clock.base += delta; }
+
+/* Soft re-sync toward an authoritative time from the engine. */
+function clockSync(target, snapOver, deadband, gain) {
+  if (!clock.running || typeof target !== 'number') return;
+  const diff = target - clockNow();
+  if (Math.abs(diff) > snapOver) clockNudge(diff);
+  else if (Math.abs(diff) > deadband) clockNudge(diff * gain);
 }
 
-function resizeMidiRoll() {
-  const cv = el['midi-roll'];
-  const cssW = cv.clientWidth || cv.parentElement.clientWidth || 800;
-  const cssH = cv.clientHeight || cv.parentElement.clientHeight || 320;
-  cv.width  = Math.max(1, Math.floor(cssW * rollDPR));
-  cv.height = Math.max(1, Math.floor(cssH * rollDPR));
-  rollState.w = cssW; rollState.h = cssH;
-  rollCtx = cv.getContext('2d');
-  rollCtx.setTransform(rollDPR, 0, 0, rollDPR, 0, 0);
+function initViz() {
+  viz.canvas = el['viz-canvas'];
+  viz.ctx = viz.canvas.getContext('2d');
+  vizThemeChanged();                       // colors must exist before any draw
+  const ro = new ResizeObserver(() => resizeViz());
+  ro.observe(el['viz-host']);
+  // Bring the stage up to date the moment the window regains focus
+  document.addEventListener('visibilitychange', vizKick);
 }
 
-function drawMidiRoll(payload) {
-  if (payload) {
-    rollState.notes    = payload.notes || [];
-    rollState.rich     = payload.rich_keys || [];
-    rollState.duration = payload.duration || 0;
-    rollState.playheadT = 0;
+function resizeViz() {
+  const host = el['viz-host'];
+  const w = host.clientWidth, h = host.clientHeight;
+  if (w < 2 || h < 2) return;
+  viz.dpr = window.devicePixelRatio || 1;
+  viz.w = w; viz.h = h;
+  viz.canvas.width  = Math.round(w * viz.dpr);
+  viz.canvas.height = Math.round(h * viz.dpr);
+  viz.ctx.setTransform(viz.dpr, 0, 0, viz.dpr, 0, 0);
+  buildVizGeom();
+  drawViz(clockNow(), 0);
+}
+
+function setVizSong(song) {
+  const valid = song && song._index !== undefined && song._index >= 0;
+  viz.song = valid ? song : null;
+  viz.roll = valid ? (song._roll || null) : null;
+  viz.particles.length = 0;
+  viz.level.clear();
+  viz.activePrev.clear();
+  el['empty-view'].classList.toggle('show', !valid);
+  const isSheet = valid && song.kind !== 'midi';
+  el['strip-host'].style.display = isSheet ? '' : 'none';
+  renderSheetStrip(isSheet ? song : null);
+  // The strip toggling changes the canvas height; the ResizeObserver
+  // redraws then. Build now too so a same-size swap redraws immediately.
+  buildVizGeom();
+  if (!clock.running) clockSet(0, false);
+  updateStageLabel();
+  drawViz(clockNow(), 0);
+}
+
+async function loadVizSongByIndex(index) {
+  if (viz.song && viz.song._index === index) return;
+  if (state.current && state.current._index === index) {
+    setVizSong(state.current);
+    return;
   }
-  if (!rollCtx || rollState.w < 10 || rollState.h < 10) resizeMidiRoll();
-  if (!rollCtx) return;
-  const ctx = rollCtx;
-  const { w, h, notes, rich, playheadT } = rollState;
-  if (w < 10 || h < 10) return;
+  const s = await callApi('get_song', index);
+  if (s) setVizSong(s);
+}
 
+function updateStageLabel() {
+  const s = viz.song;
+  const lbl = el['stage-label'];
+  if (!s) { lbl.textContent = ''; return; }
+  const name = escapeHtml(s.name);
+  if (state.countingDown) lbl.innerHTML = `Get ready · <strong>${name}</strong>`;
+  else if (state.playing && state.paused) lbl.innerHTML = `Paused · <strong>${name}</strong>`;
+  else if (state.playing) lbl.innerHTML = `Now playing · <strong>${name}</strong>`;
+  else lbl.textContent = 'Preview — press play or ' + hotkeyName('play');
+  el['stage'].classList.toggle('live', state.playing && !state.paused);
+}
+
+function hotkeyName(action) {
+  const k = el['hk-' + action];
+  return k ? k.textContent : '';
+}
+
+/* ── Theme colors (read once per theme change, never per frame) ── */
+function vizThemeChanged() {
   const css = getComputedStyle(document.documentElement);
-  const C = {
-    bg:      css.getPropertyValue('--bg-2').trim()   || '#16161b',
-    bandA:   css.getPropertyValue('--note-band-a').trim() || '#16161b',
-    bandB:   css.getPropertyValue('--note-band-b').trim() || '#1a1a21',
-    line:    css.getPropertyValue('--line-1').trim() || '#2a2a33',
-    lineDim: css.getPropertyValue('--line-0').trim() || '#1f1f25',
-    text:    css.getPropertyValue('--text-2').trim() || '#a0a0aa',
-    text3:   css.getPropertyValue('--text-3').trim() || '#6b6b75',
-    note:    css.getPropertyValue('--note-up').trim()|| '#5b9eed',
-    noteNow: css.getPropertyValue('--note-now').trim()|| '#ff5a67',
-    noteDone:css.getPropertyValue('--note-done').trim()|| '#2a4863',
-    accent:  css.getPropertyValue('--accent').trim() || '#ff5a67',
+  const v = (name, fb) => css.getPropertyValue(name).trim() || fb;
+  viz.C = {
+    accent:   v('--accent', '#4a9eff'),
+    accentH:  v('--accent-h', '#6db1ff'),
+    accentD:  v('--accent-d', '#2d7dd2'),
+    bgTop:    v('--viz-bg-top', '#0b0b10'),
+    bgBot:    v('--viz-bg-bot', '#121219'),
+    grid:     v('--viz-grid', 'rgba(255,255,255,.05)'),
+    white:    v('--key-white', '#f3f3f6'),
+    white2:   v('--key-white-2', '#d6d6de'),
+    whiteEdge:v('--key-white-edge', '#a9a9b5'),
+    black:    v('--key-black', '#16161c'),
+    black2:   v('--key-black-2', '#34343f'),
+    label:    v('--key-label', '#7a7a88'),
+    labelBlk: v('--key-label-black', '#9a9aa8'),
+    text3:    v('--text-3', '#6c6c78'),
+    line:     v('--line-1', '#272731'),
+    bandA:    v('--note-band-a', '#121218'),
+    bandB:    v('--note-band-b', '#0e0e13'),
+    done:     v('--note-done', '#2a4863'),
+    light:    document.documentElement.getAttribute('data-theme') === 'light',
   };
+  buildVizGeom();
+  drawViz(clockNow(), 0);
+}
 
-  // Background
-  ctx.fillStyle = C.bg;
-  ctx.fillRect(0, 0, w, h);
+function rgba(color, a) {
+  if (!color) return 'rgba(0,0,0,0)';
+  let hex = String(color).trim();
+  if (hex.startsWith('#')) {
+    hex = hex.slice(1);
+    if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  const m = hex.match(/rgba?\(([^)]+)\)/);
+  if (m) {
+    const p = m[1].split(',').map(x => x.trim());
+    return `rgba(${p[0]},${p[1]},${p[2]},${a})`;
+  }
+  return color;
+}
 
-  if (!notes.length) {
-    ctx.fillStyle = C.text3;
-    ctx.font = '12px Inter, system-ui';
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'center';
-    ctx.fillText('— no MIDI loaded —', w / 2, h / 2);
+/* ── Geometry ── */
+function layoutKeysHorizontal(x0, width, lo, hi) {
+  let whites = 0;
+  for (let m = lo; m <= hi; m++) if (!isBlack(m)) whites++;
+  const ww = width / whites;
+  const bw = ww * 0.6;
+  const TWEAK = { 1: -0.14, 3: 0.14, 6: -0.16, 8: 0, 10: 0.16 };
+  const keys = [];
+  let wi = 0;
+  for (let m = lo; m <= hi; m++) {
+    if (!isBlack(m)) {
+      keys[m - lo] = { m, x: x0 + wi * ww, w: ww, black: false };
+      wi++;
+    } else {
+      const t = TWEAK[m % 12] || 0;
+      keys[m - lo] = { m, x: x0 + wi * ww - bw / 2 + t * bw, w: bw,
+                       black: true };
+    }
+  }
+  return { keys, ww };
+}
+
+function rollRange() {
+  const r = viz.roll;
+  let lo = r && r.notes && r.notes.length ? r.lo : 60;
+  let hi = r && r.notes && r.notes.length ? r.hi : 83;
+  lo = Math.max(PIANO_LOW, Math.floor(lo / 12) * 12);
+  hi = Math.min(PIANO_HIGH, Math.floor(hi / 12) * 12 + 11);
+  while (hi - lo + 1 < 25) {
+    if (lo - 12 >= PIANO_LOW) lo -= 12;
+    else if (hi + 12 <= PIANO_HIGH) hi += 12;
+    else break;
+  }
+  return { lo, hi };
+}
+
+function buildVizGeom() {
+  const { w, h } = viz;
+  if (w < 2 || h < 2) { viz.g = null; return; }
+  const ctx = viz.ctx;
+  const showPiano = viz.keys !== 'glow';
+  if (viz.layout === 'waterfall') {
+    const kbH = showPiano ? Math.round(Math.max(64, Math.min(124, h * 0.24)))
+                          : 30;
+    const hitY = h - kbH;
+    const { keys, ww } = layoutKeysHorizontal(0, w, PIANO_LOW, PIANO_HIGH);
+    const pps = Math.max(70, hitY / 2.6);
+    const whiteGrad = ctx.createLinearGradient(0, hitY, 0, h);
+    whiteGrad.addColorStop(0, viz.C.white2 || '#ddd');
+    whiteGrad.addColorStop(0.12, viz.C.white || '#fff');
+    whiteGrad.addColorStop(1, viz.C.white2 || '#ddd');
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+    bgGrad.addColorStop(0, viz.C.bgTop || '#0b0b10');
+    bgGrad.addColorStop(1, viz.C.bgBot || '#121219');
+    viz.g = { kind: 'waterfall', kbH, hitY, keys, ww, pps, whiteGrad, bgGrad,
+              look: hitY / pps };
+  } else {
+    const { lo, hi } = rollRange();
+    const gutter = showPiano ? 66 : 42;
+    const top = 6, bot = 6;
+    const rows = hi - lo + 1;
+    const rowH = (h - top - bot) / rows;
+    const contentW = w - gutter;
+    const anchor = gutter + contentW * 0.26;
+    const pps = Math.max(40, contentW / 7);
+    const keyGrad = ctx.createLinearGradient(0, 0, gutter, 0);
+    keyGrad.addColorStop(0, viz.C.white2 || '#ddd');
+    keyGrad.addColorStop(1, viz.C.white || '#fff');
+    viz.g = { kind: 'roll', lo, hi, gutter, top, rows, rowH, contentW,
+              anchor, pps, keyGrad,
+              rowY: (m) => top + (hi - m) * rowH };
+  }
+}
+
+/* ── Animation loop ── */
+function vizKick() {
+  if (!viz.anim) viz.anim = requestAnimationFrame(vizFrame);
+}
+
+function vizFrame(ts) {
+  viz.anim = 0;
+  const now = clockNow();
+  if (state.playing) updateTransportClock(now);
+  drawViz(now, ts);
+  const busy = clock.running || viz.particles.length || viz.level.size;
+  if (busy) viz.anim = requestAnimationFrame(vizFrame);
+}
+
+function updateTransportClock(now) {
+  const s = viz.song;
+  const t = Math.max(0, now);
+  const sec = Math.floor(t);
+  if (sec !== viz.lastSec) {
+    viz.lastSec = sec;
+    el['elapsed'].textContent = formatTime(t);
+  }
+  const dur = s ? (s._duration_seconds || 0) : 0;
+  if (dur > 0) setProgress(t / dur);
+}
+
+/* Iterate notes overlapping [t0, t1). Notes are sorted by start time. */
+function forVisibleNotes(t0, t1, fn) {
+  const r = viz.roll;
+  if (!r || !r.notes || !r.notes.length) return;
+  const notes = r.notes;
+  let lo = 0, hi = notes.length;
+  while (lo < hi) {                       // first note with t >= t1
+    const mid = (lo + hi) >> 1;
+    if (notes[mid].t < t1) lo = mid + 1; else hi = mid;
+  }
+  const maxD = r.max_d || 0;
+  for (let i = lo - 1; i >= 0; i--) {
+    const n = notes[i];
+    if (n.t + maxD < t0) break;
+    if (n.t + n.d > t0) fn(n, i);
+  }
+}
+
+function drawViz(now, ts) {
+  const ctx = viz.ctx, g = viz.g;
+  if (!ctx || !g || viz.w < 2) return;
+  const dt = viz.lastTs && ts ? Math.min(0.05, (ts - viz.lastTs) / 1000) : 0;
+  if (ts) viz.lastTs = ts;
+  // Skip painting while the Play page is hidden; transport still updates.
+  if (state.page !== 'play' || document.hidden) {
+    viz.particles.length = 0;
+    viz.activePrev.clear();
+    decayLights(new Set(), dt, true);
     return;
   }
 
-  /* ── Layout: notes scroll past a centered playhead ──
-       Rows are based on the unique pitches in the song.
-       Pitch labels (C4, D5) appear at the LEFT in a small text gutter
-       (no piano-shaped graphics — just text labels). */
-  const GUTTER_W = 36;
-  const TOP_PAD = 14, BOT_PAD = 14;
-  const richOrdered = rich.slice().reverse();    // high pitch on top
-  const rows = Math.max(1, richOrdered.length);
-  const rowH = Math.max(8, Math.min(20,
-                Math.floor((h - TOP_PAD - BOT_PAD) / rows)));
-  const totalRowsH = rowH * rows;
-  const topY = TOP_PAD + Math.max(0,
-                (h - TOP_PAD - BOT_PAD - totalRowsH) / 2);
-  const rowY = {};
-  for (let i = 0; i < richOrdered.length; i++) {
-    rowY[richOrdered[i].k] = topY + i * rowH + rowH / 2;
-  }
+  const glow = viz.keys !== 'piano';
+  const piano = viz.keys !== 'glow';
+  const fx = glow && !document.body.classList.contains('reduce-motion');
 
-  // Anchor playhead 28% from the left when playing, else at the left edge
-  const VISIBLE_SECONDS = 8.0;
-  const contentW = w - GUTTER_W;
-  const PX_PER_SEC = (contentW - 16) / VISIBLE_SECONDS;
-  const anchorPx = state.playing
-    ? GUTTER_W + contentW * 0.28
-    : GUTTER_W + 8;
-  const scrollT = playheadT;
-
-  // Alternating row bands
-  for (let i = 0; i < richOrdered.length; i++) {
-    const y0 = topY + i * rowH;
-    ctx.fillStyle = richOrdered[i].black ? C.bandB : C.bandA;
-    ctx.fillRect(GUTTER_W, y0, contentW, rowH);
-  }
-
-  // Stronger horizontal lines between octaves
-  ctx.strokeStyle = C.line;
-  ctx.lineWidth = 1;
-  for (let i = 0; i < richOrdered.length; i++) {
-    const rk = richOrdered[i];
-    if (rk.label && rk.label.startsWith('C') && !rk.label.includes('#')) {
-      const y = topY + i * rowH;
-      ctx.beginPath();
-      ctx.moveTo(GUTTER_W, y + 0.5);
-      ctx.lineTo(w, y + 0.5);
-      ctx.stroke();
+  // Which pitches are sounding right now (+ note-on detection)
+  const lit = new Set();
+  const activeNow = new Set();
+  const onsets = [];
+  // Idle preview sits at t=0 — don't show the first chord as pressed
+  const started = clock.running || now > 0;
+  if (started) forVisibleNotes(now, now + 0.0001, (n, i) => {
+    if (n.t <= now) {
+      lit.add(n.m); activeNow.add(i);
+      if (!viz.activePrev.has(i) && now - n.t < 0.25) onsets.push(n);
     }
-  }
+  });
+  viz.activePrev = activeNow;
+  decayLights(lit, dt, false);
 
-  // Vertical divider between gutter and content
-  ctx.strokeStyle = C.lineDim;
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(GUTTER_W + 0.5, 0);
-  ctx.lineTo(GUTTER_W + 0.5, h);
-  ctx.stroke();
-
-  // Notes (clip to content)
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(GUTTER_W, 0, contentW, h);
-  ctx.clip();
+  if (g.kind === 'waterfall') drawWaterfall(ctx, g, now, glow, piano);
+  else drawRoll(ctx, g, now, glow, piano);
 
-  const playingRows = new Set();
-  for (const n of notes) {
-    if (rowY[n.k] === undefined) continue;
-    const x0 = anchorPx + (n.t - scrollT) * PX_PER_SEC;
-    const x1 = anchorPx + (n.t + n.d - scrollT) * PX_PER_SEC;
-    if (x1 < GUTTER_W || x0 > w) continue;
-    const y = rowY[n.k];
-    const barH = Math.max(5, rowH - 3);
-    const barTop = y - barH / 2;
-    const isPlaying = playheadT >= n.t && playheadT <= n.t + n.d;
-    const isDone    = playheadT > n.t + n.d;
-    let color = isPlaying ? C.noteNow : (isDone ? C.noteDone : C.note);
-    if (isPlaying) playingRows.add(n.k);
-    drawNote(ctx, x0, barTop, x1 - x0, barH, color, isPlaying);
-  }
+  if (fx && clock.running) for (const n of onsets) spawnSparks(n, g);
+  if (fx || viz.particles.length) drawParticles(ctx, dt);
   ctx.restore();
+}
 
-  // Pitch labels on C rows + highlight currently playing rows
-  ctx.font = '600 9px ui-monospace, monospace';
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'right';
-  for (let i = 0; i < richOrdered.length; i++) {
-    const rk = richOrdered[i];
-    const playing = playingRows.has(rk.k);
-    if (playing) {
-      // light up the gutter row
-      ctx.fillStyle = C.accent;
-      const y0 = topY + i * rowH;
-      ctx.globalAlpha = 0.22;
-      ctx.fillRect(0, y0, GUTTER_W, rowH - 1);
-      ctx.globalAlpha = 1;
-    }
-    if (rk.label && rk.label.startsWith('C') && !rk.label.includes('#')
-        && rowH >= 10) {
-      ctx.fillStyle = playing ? C.accent : C.text3;
-      ctx.fillText(rk.label, GUTTER_W - 6, topY + i * rowH + rowH / 2);
-    }
-  }
-
-  // Playhead
-  if (state.playing || playheadT > 0) {
-    const x = anchorPx;
-    ctx.strokeStyle = C.accent;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(x, 0); ctx.lineTo(x, h);
-    ctx.stroke();
-    ctx.fillStyle = C.accent;
-    ctx.beginPath();
-    ctx.moveTo(x - 4, 0);
-    ctx.lineTo(x + 4, 0);
-    ctx.lineTo(x, 6);
-    ctx.closePath();
-    ctx.fill();
+function decayLights(lit, dt, hiddenOnly) {
+  for (const m of lit) viz.level.set(m, 1);
+  for (const [m, v] of viz.level) {
+    if (lit.has(m)) continue;
+    const nv = hiddenOnly ? 0 : v - dt / 0.22;
+    if (nv <= 0) viz.level.delete(m); else viz.level.set(m, nv);
   }
 }
 
-function drawNote(ctx, x, y, w, h, fill, glowing) {
-  const r = Math.min(h / 2, Math.min(3, w / 2));
-  if (w < 2) return;
-  if (glowing) {
-    ctx.save();
-    ctx.shadowColor = fill;
-    ctx.shadowBlur = 8;
-  }
-  ctx.fillStyle = fill;
+function roundRect(ctx, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
   ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.arcTo(x + w, y, x + w, y + r, r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
-  ctx.lineTo(x + r, y + h);
-  ctx.arcTo(x, y + h, x, y + h - r, r);
-  ctx.lineTo(x, y + r);
-  ctx.arcTo(x, y, x + r, y, r);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
-  ctx.fill();
-  if (!glowing) {
-    const grad = ctx.createLinearGradient(0, y, 0, y + h);
-    grad.addColorStop(0, 'rgba(255,255,255,.18)');
-    grad.addColorStop(0.5, 'rgba(255,255,255,0)');
-    ctx.fillStyle = grad;
+}
+
+/* ── Waterfall ── */
+function drawWaterfall(ctx, g, now, glow, piano) {
+  const { w, h } = viz;
+  const started = clock.running || now > 0;
+  const C = viz.C;
+  const { hitY, keys, pps } = g;
+
+  ctx.fillStyle = g.bgGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Lane guides: a faint line at every C, slightly stronger shading
+  // behind black-key lanes
+  ctx.fillStyle = C.grid;
+  for (const k of keys) {
+    if (!k) continue;
+    if (k.m % 12 === 0) ctx.fillRect(Math.round(k.x), 0, 1, hitY);
+  }
+
+  // Notes
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, w, hitY); ctx.clip();
+  forVisibleNotes(now, now + g.look, (n) => {
+    const k = keys[n.m - PIANO_LOW];
+    if (!k) return;
+    let yBot = hitY - (n.t - now) * pps;
+    const yTop = hitY - (n.t + n.d - now) * pps;
+    if (yBot > hitY) yBot = hitY;
+    const nh = yBot - yTop;
+    if (nh < 1) return;
+    const active = started && n.t <= now;
+    const pad = k.black ? 0.5 : Math.max(1, k.w * 0.1);
+    const x = k.x + pad, nw = k.w - pad * 2;
+    const base = k.black ? C.accentD : C.accent;
+    if (active && glow) {
+      ctx.shadowColor = C.accentH;
+      ctx.shadowBlur = 16;
+    }
+    ctx.fillStyle = active ? C.accentH : base;
+    roundRect(ctx, x, yTop, nw, Math.max(3, nh), Math.min(4, nw / 3));
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    // top highlight sliver
+    ctx.fillStyle = 'rgba(255,255,255,.28)';
+    ctx.fillRect(x + 1.5, yTop + 1, Math.max(0, nw - 3), 1);
+  });
+  ctx.restore();
+
+  // Glow: hit line + light beams rising from sounding keys
+  if (glow) {
+    ctx.save();
+    ctx.globalCompositeOperation = C.light ? 'source-over' : 'lighter';
+    for (const [m, lv] of viz.level) {
+      const k = keys[m - PIANO_LOW];
+      if (!k) continue;
+      const cx = k.x + k.w / 2;
+      const bw = Math.max(k.w * 2.2, 14);
+      const grad = ctx.createLinearGradient(0, hitY, 0, hitY - 110);
+      grad.addColorStop(0, rgba(C.accentH, 0.42 * lv));
+      grad.addColorStop(1, rgba(C.accentH, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(cx - bw / 2, hitY - 110, bw, 110);
+    }
+    const line = ctx.createLinearGradient(0, 0, w, 0);
+    line.addColorStop(0, rgba(C.accent, 0));
+    line.addColorStop(0.5, rgba(C.accentH, 0.9));
+    line.addColorStop(1, rgba(C.accent, 0));
+    ctx.shadowColor = C.accent;
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = line;
+    ctx.fillRect(0, hitY - 1, w, 2);
+    ctx.restore();
+  }
+
+  if (piano) drawHorizontalKeyboard(ctx, g, glow);
+  else drawGlowBand(ctx, g);
+}
+
+function drawHorizontalKeyboard(ctx, g, glow) {
+  const { w, h } = viz;
+  const C = viz.C;
+  const { hitY, keys, kbH } = g;
+  const y0 = hitY;
+
+  // felt strip
+  ctx.fillStyle = C.light ? '#2a2a33' : '#050507';
+  ctx.fillRect(0, y0, w, 4);
+  ctx.fillStyle = rgba(C.accent, 0.5);
+  ctx.fillRect(0, y0 + 3, w, 1);
+
+  const ky = y0 + 4, kh = h - ky;
+  const bh = Math.round(kh * 0.62);
+  const labels = viz.labels;
+
+  // Key bed — shows through the 1px gaps between white keys
+  ctx.fillStyle = C.light ? '#b4b4bf' : '#000000';
+  ctx.fillRect(0, ky - 2, w, kh + 2);
+
+  // White keys
+  for (const k of keys) {
+    if (!k || k.black) continue;
+    const lv = viz.level.get(k.m) || 0;
+    const press = lv > 0 ? 1.5 * Math.min(1, lv * 1.5) : 0;
+    const x = k.x + 0.5, kw = k.w - 1;
+    ctx.fillStyle = g.whiteGrad;
+    roundRect(ctx, x, ky - 2, kw, kh + 2 - 4 + press, 3);
+    ctx.fill();
+    if (lv > 0) {
+      ctx.fillStyle = rgba(C.accent, 0.78 * lv);
+      roundRect(ctx, x, ky - 2, kw, kh + 2 - 4 + press, 3);
+      ctx.fill();
+    }
+    // bottom lip — shrinks when the key goes down
+    ctx.fillStyle = C.whiteEdge;
+    ctx.fillRect(x + 1, ky + kh - 4 + press, kw - 2, 4 - press);
+    if (labels && k.w >= 11) {
+      const ch = viz.chars[k.m - PIANO_LOW] || '';
+      ctx.font = `600 ${Math.min(11, Math.max(8, k.w * 0.42))}px ` +
+                 'ui-monospace, "Cascadia Mono", monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = lv > 0.3 ? '#ffffff' : C.label;
+      ctx.fillText(ch, k.x + k.w / 2, ky + kh - 9 + press);
+    } else if (!labels && k.m % 12 === 0 && k.w >= 14) {
+      ctx.font = '600 8.5px Inter, system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = lv > 0.3 ? '#ffffff' : C.label;
+      ctx.fillText(noteName(k.m), k.x + k.w / 2, ky + kh - 9 + press);
+    }
+  }
+
+  // Black keys
+  for (const k of keys) {
+    if (!k || !k.black) continue;
+    const lv = viz.level.get(k.m) || 0;
+    const press = lv > 0 ? 2 : 0;
+    ctx.fillStyle = 'rgba(0,0,0,.35)';                       // drop shadow
+    ctx.fillRect(k.x + 1, ky, k.w, bh + 2);
+    ctx.fillStyle = C.black;
+    roundRect(ctx, k.x, ky - 2, k.w, bh + press, 2.5);
+    ctx.fill();
+    if (lv > 0) {
+      ctx.fillStyle = rgba(C.accentD, 0.9 * lv);
+      roundRect(ctx, k.x, ky - 2, k.w, bh + press, 2.5);
+      ctx.fill();
+    }
+    // top bevel highlight (smaller when pressed)
+    ctx.fillStyle = lv > 0 ? rgba(C.accentH, 0.55 * lv) : C.black2;
+    ctx.fillRect(k.x + 1.5, ky + bh - 6 + press, k.w - 3, lv > 0 ? 2 : 4);
+    if (labels && k.w >= 9) {
+      const ch = viz.chars[k.m - PIANO_LOW] || '';
+      ctx.font = `600 ${Math.min(9.5, Math.max(7, k.w * 0.48))}px ` +
+                 'ui-monospace, "Cascadia Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = lv > 0.3 ? '#ffffff' : C.labelBlk;
+      ctx.fillText(ch, k.x + k.w / 2, ky + bh - 10 + press);
+    }
+  }
+
+  // Glow pools on pressed keys
+  if (glow && viz.level.size) {
+    ctx.save();
+    ctx.globalCompositeOperation = C.light ? 'source-over' : 'lighter';
+    for (const [m, lv] of viz.level) {
+      const k = keys[m - PIANO_LOW];
+      if (!k) continue;
+      const cx = k.x + k.w / 2;
+      const rad = ctx.createRadialGradient(cx, ky, 0, cx, ky, k.w * 1.6);
+      rad.addColorStop(0, rgba(C.accentH, 0.55 * lv));
+      rad.addColorStop(1, rgba(C.accentH, 0));
+      ctx.fillStyle = rad;
+      ctx.fillRect(cx - k.w * 1.6, ky - k.w * 1.6, k.w * 3.2, k.w * 3.2);
+    }
+    ctx.restore();
+  }
+}
+
+/* Glow-only band under the hit line: text C labels, no key graphics. */
+function drawGlowBand(ctx, g) {
+  const { w, h } = viz;
+  const C = viz.C;
+  const { hitY, keys } = g;
+  ctx.fillStyle = C.light ? 'rgba(0,0,0,.03)' : 'rgba(0,0,0,.25)';
+  ctx.fillRect(0, hitY + 1, w, h - hitY - 1);
+  ctx.save();
+  ctx.globalCompositeOperation = C.light ? 'source-over' : 'lighter';
+  for (const [m, lv] of viz.level) {
+    const k = keys[m - PIANO_LOW];
+    if (!k) continue;
+    ctx.fillStyle = rgba(C.accentH, 0.85 * lv);
+    ctx.shadowColor = C.accentH; ctx.shadowBlur = 10;
+    roundRect(ctx, k.x + 1, hitY + 3, Math.max(2, k.w - 2), 4, 2);
     ctx.fill();
   }
-  if (glowing) ctx.restore();
+  ctx.restore();
+  ctx.font = '600 9px ui-monospace, monospace';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const k of keys) {
+    if (!k || k.m % 12 !== 0) continue;
+    const lv = viz.level.get(k.m) || 0;
+    ctx.fillStyle = lv > 0.3 ? C.accentH : C.text3;
+    ctx.fillText(noteName(k.m), k.x + k.w / 2, hitY + (h - hitY) / 2 + 3);
+  }
 }
 
-function startRollAnimation() {
-  cancelAnimationFrame(rollState.anim);
-  // Track virtual time elapsed independently from wall clock, so pause
-  // doesn't lose our position
-  rollState.virtT0 = performance.now() / 1000;
-  rollState.pausedAt = 0;
-  function tick() {
-    if (state.paused) {
-      // Animation is suspended; the resume handler will restart it
-      return;
+/* ── FL-Studio style roll ── */
+function drawRoll(ctx, g, now, glow, piano) {
+  const { w, h } = viz;
+  const started = clock.running || now > 0;
+  const C = viz.C;
+  const { lo, hi, gutter, rowH, anchor, pps, rowY } = g;
+
+  ctx.fillStyle = C.bgTop;
+  ctx.fillRect(0, 0, w, h);
+
+  // Row bands (black-key rows darker) + octave lines
+  for (let m = lo; m <= hi; m++) {
+    const y = rowY(m);
+    ctx.fillStyle = isBlack(m) ? C.bandB : C.bandA;
+    ctx.fillRect(gutter, y, w - gutter, rowH);
+  }
+  ctx.fillStyle = C.line;
+  for (let m = lo; m <= hi; m++) {
+    if (m % 12 === 0) ctx.fillRect(gutter, Math.round(rowY(m) + rowH), w - gutter, 1);
+  }
+
+  // Time grid: one faint line per second, scrolling with the song
+  const t0 = now - (anchor - gutter) / pps;
+  const t1 = now + (w - anchor) / pps;
+  ctx.fillStyle = C.grid;
+  for (let s = Math.ceil(t0); s <= t1; s++) {
+    const x = anchor + (s - now) * pps;
+    if (x > gutter) ctx.fillRect(Math.round(x), g.top, 1, h - g.top * 2);
+  }
+
+  // Notes
+  ctx.save();
+  ctx.beginPath(); ctx.rect(gutter, 0, w - gutter, h); ctx.clip();
+  forVisibleNotes(t0, t1, (n) => {
+    if (n.m < lo || n.m > hi) return;
+    const x0 = anchor + (n.t - now) * pps;
+    const x1 = anchor + (n.t + n.d - now) * pps;
+    const y = rowY(n.m) + 1;
+    const nh = Math.max(2, rowH - 2);
+    const active = started && n.t <= now && now < n.t + n.d;
+    const done = n.t + n.d <= now;
+    if (active && glow) { ctx.shadowColor = C.accentH; ctx.shadowBlur = 14; }
+    ctx.fillStyle = active ? C.accentH : (done ? rgba(C.accent, 0.28) : C.accent);
+    roundRect(ctx, x0, y, Math.max(2, x1 - x0), nh, Math.min(3, nh / 2));
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    if (!done && nh >= 5) {
+      ctx.fillStyle = 'rgba(255,255,255,.22)';
+      ctx.fillRect(x0 + 2, y + 1, Math.max(0, x1 - x0 - 4), 1);
     }
-    const elapsed = (performance.now() / 1000) - rollState.virtT0;
-    rollState.playheadT = elapsed;
-    drawMidiRoll();
-    if (state.playing && !state.paused) {
-      rollState.anim = requestAnimationFrame(tick);
+  });
+  ctx.restore();
+
+  // Playhead
+  ctx.save();
+  if (glow) { ctx.shadowColor = C.accent; ctx.shadowBlur = 12; }
+  ctx.fillStyle = C.accent;
+  ctx.fillRect(Math.round(anchor) - 1, 0, 2, h);
+  ctx.beginPath();
+  ctx.moveTo(anchor - 5, 0); ctx.lineTo(anchor + 5, 0); ctx.lineTo(anchor, 7);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+
+  // Glow flares where sounding rows cross the playhead
+  if (glow && viz.level.size) {
+    ctx.save();
+    ctx.globalCompositeOperation = C.light ? 'source-over' : 'lighter';
+    for (const [m, lv] of viz.level) {
+      if (m < lo || m > hi) continue;
+      const cy = rowY(m) + rowH / 2;
+      const r = Math.max(10, rowH * 2.2);
+      const rad = ctx.createRadialGradient(anchor, cy, 0, anchor, cy, r);
+      rad.addColorStop(0, rgba(C.accentH, 0.6 * lv));
+      rad.addColorStop(1, rgba(C.accentH, 0));
+      ctx.fillStyle = rad;
+      ctx.fillRect(anchor - r, cy - r, r * 2, r * 2);
+    }
+    ctx.restore();
+  }
+
+  if (piano) drawVerticalKeyboard(ctx, g, glow);
+  else drawRollGutter(ctx, g);
+}
+
+function drawVerticalKeyboard(ctx, g, glow) {
+  const C = viz.C;
+  const { lo, hi, gutter, rowH, rowY, top } = g;
+  const h = viz.h;
+  const labels = viz.labels;
+  const bw = Math.round(gutter * 0.6);
+
+  ctx.fillStyle = g.keyGrad;
+  ctx.fillRect(0, top, gutter, (hi - lo + 1) * rowH);
+
+  // Lit white keys: tint the full white-key area that row owns
+  for (let m = lo; m <= hi; m++) {
+    if (isBlack(m)) continue;
+    const lv = viz.level.get(m) || 0;
+    if (!lv) continue;
+    const y = rowY(m);
+    const ext = (pc) => (BLACK_PC[(pc + 12) % 12] ? rowH / 2 : 0);
+    const yTop = y - ext((m % 12) + 1), yBot = y + rowH + ext((m % 12) - 1);
+    ctx.fillStyle = rgba(C.accent, 0.8 * lv);
+    ctx.fillRect(0, yTop, gutter - 2, yBot - yTop);
+  }
+
+  // White-key separators: at E/F and B/C boundaries full width,
+  // elsewhere through the middle of the black key
+  ctx.fillStyle = C.whiteEdge;
+  for (let m = lo; m <= hi; m++) {
+    const pc = m % 12;
+    const y = rowY(m);
+    if (pc === 0 || pc === 5) ctx.fillRect(0, Math.round(y + rowH), gutter, 1);
+    if (isBlack(m)) ctx.fillRect(bw, Math.round(y + rowH / 2), gutter - bw, 1);
+  }
+  // Black keys
+  for (let m = lo; m <= hi; m++) {
+    if (!isBlack(m)) continue;
+    const y = rowY(m);
+    const lv = viz.level.get(m) || 0;
+    ctx.fillStyle = C.black;
+    roundRect(ctx, 0, y + 0.5, bw + (lv ? 0 : 2), rowH - 1, 2);
+    ctx.fill();
+    if (lv) {
+      ctx.fillStyle = rgba(C.accentD, 0.9 * lv);
+      roundRect(ctx, 0, y + 0.5, bw, rowH - 1, 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = lv ? rgba(C.accentH, 0.6 * lv) : C.black2;
+    ctx.fillRect(bw - 3 + (lv ? 0 : 2), y + 1.5, 2, Math.max(0, rowH - 3));
+  }
+  // Labels
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let m = lo; m <= hi; m++) {
+    const y = rowY(m) + rowH / 2;
+    const lv = viz.level.get(m) || 0;
+    const black = isBlack(m);
+    if (labels && rowH >= 9) {
+      ctx.font = `600 ${Math.min(10, rowH * 0.8)}px ui-monospace, monospace`;
+      ctx.fillStyle = lv > 0.3 ? '#fff' : (black ? C.labelBlk : C.label);
+      if (black) { ctx.textAlign = 'left'; ctx.fillText(viz.chars[m - PIANO_LOW] || '', 4, y); }
+      else { ctx.textAlign = 'right'; ctx.fillText(viz.chars[m - PIANO_LOW] || '', gutter - 6, y); }
+    } else if (m % 12 === 0) {
+      ctx.font = `600 ${Math.max(7, Math.min(9, rowH))}px ui-monospace, monospace`;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = lv > 0.3 ? '#fff' : C.label;
+      ctx.fillText(noteName(m), gutter - 5, y);
     }
   }
-  rollState.anim = requestAnimationFrame(tick);
+  // Edge shadow between keyboard and grid
+  const sh = ctx.createLinearGradient(gutter, 0, gutter + 10, 0);
+  sh.addColorStop(0, 'rgba(0,0,0,.35)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sh;
+  ctx.fillRect(gutter, 0, 10, h);
 }
 
-function pauseRollAnimation() {
-  cancelAnimationFrame(rollState.anim);
-  rollState.pausedAt = performance.now() / 1000;
-}
-
-function resumeRollAnimation() {
-  // Push our virtual start time forward by however long we were paused
-  if (rollState.pausedAt > 0) {
-    const pauseDur = (performance.now() / 1000) - rollState.pausedAt;
-    rollState.virtT0 += pauseDur;
-    rollState.pausedAt = 0;
+/* Glow-only gutter: text C labels, lit rows glow — no key graphics. */
+function drawRollGutter(ctx, g) {
+  const C = viz.C;
+  const { lo, hi, gutter, rowH, rowY } = g;
+  ctx.fillStyle = C.bgBot;
+  ctx.fillRect(0, 0, gutter, viz.h);
+  ctx.fillStyle = C.line;
+  ctx.fillRect(gutter - 1, 0, 1, viz.h);
+  for (const [m, lv] of viz.level) {
+    if (m < lo || m > hi) continue;
+    ctx.fillStyle = rgba(C.accent, 0.35 * lv);
+    ctx.fillRect(0, rowY(m), gutter - 1, rowH);
   }
-  function tick() {
-    if (state.paused) return;
-    const elapsed = (performance.now() / 1000) - rollState.virtT0;
-    rollState.playheadT = elapsed;
-    drawMidiRoll();
-    if (state.playing && !state.paused) {
-      rollState.anim = requestAnimationFrame(tick);
-    }
+  ctx.font = '600 9px ui-monospace, monospace';
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let m = lo; m <= hi; m++) {
+    const lv = viz.level.get(m) || 0;
+    const show = m % 12 === 0 || (lv > 0 && rowH >= 9);
+    if (!show) continue;
+    ctx.fillStyle = lv > 0.3 ? C.accentH : C.text3;
+    ctx.fillText(noteName(m), gutter - 7, rowY(m) + rowH / 2);
   }
-  rollState.anim = requestAnimationFrame(tick);
 }
 
-function stopRollAnimation() {
-  cancelAnimationFrame(rollState.anim);
-  rollState.playheadT = 0;
-  rollState.virtT0 = 0;
-  rollState.pausedAt = 0;
-  drawMidiRoll();
+/* ── Particles ── */
+function spawnSparks(n, g) {
+  if (viz.particles.length > 360) return;
+  let x, y, vx0, vy0;
+  if (g.kind === 'waterfall') {
+    const k = g.keys[n.m - PIANO_LOW];
+    if (!k) return;
+    x = k.x + k.w / 2; y = g.hitY; vx0 = 0; vy0 = -1;
+  } else {
+    if (n.m < g.lo || n.m > g.hi) return;
+    x = g.anchor; y = g.rowY(n.m) + g.rowH / 2; vx0 = -0.6; vy0 = -0.6;
+  }
+  for (let i = 0; i < 6; i++) {
+    const sp = 50 + Math.random() * 130;
+    const ang = (Math.random() - 0.5) * 1.3;
+    viz.particles.push({
+      x: x + (Math.random() - 0.5) * 6, y,
+      vx: (vx0 + Math.sin(ang)) * sp * 0.6,
+      vy: (vy0 * Math.cos(ang)) * sp,
+      life: 0, max: 0.45 + Math.random() * 0.5,
+      r: 0.8 + Math.random() * 1.8,
+    });
+  }
+}
+
+function drawParticles(ctx, dt) {
+  const C = viz.C;
+  const ps = viz.particles;
+  ctx.save();
+  ctx.globalCompositeOperation = C.light ? 'source-over' : 'lighter';
+  for (let i = ps.length - 1; i >= 0; i--) {
+    const p = ps[i];
+    p.life += dt;
+    if (p.life >= p.max) { ps.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vy += 40 * dt;                                    // slight gravity
+    const a = 1 - p.life / p.max;
+    ctx.fillStyle = rgba(C.accentH, 0.9 * a);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * (0.6 + a * 0.6), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/* ── Visualizer options (stage mini-controls + Settings stay in sync) ── */
+function setVizOption(key, value) {
+  if (key === 'viz_layout') viz.layout = value;
+  if (key === 'viz_keys')   viz.keys = value;
+  if (key === 'key_labels') viz.labels = !!value;
+  if (state.settings) state.settings[key] = value;
+  syncVizControls();
+  buildVizGeom();
+  viz.particles.length = 0;
+  drawViz(clockNow(), 0);
+  callApi('update_setting', key, value);
+}
+
+function syncVizControls() {
+  document.querySelectorAll('[data-viz-layout]').forEach(b =>
+    b.classList.toggle('active', b.dataset.vizLayout === viz.layout));
+  document.querySelectorAll('[data-viz-keys]').forEach(b =>
+    b.classList.toggle('active', b.dataset.vizKeys === viz.keys));
+  setToggle(el['tg-key-labels'], viz.labels);
 }
 
 /* ─── Engine events ──────────────────────────────────────────────────── */
 function setupEngineEvents() {
   const setPlayingIcon = (isPlaying) => {
-    if (el['bb-play-icon'])  el['bb-play-icon'].style.display  = isPlaying ? 'none' : '';
-    if (el['bb-pause-icon']) el['bb-pause-icon'].style.display = isPlaying ? '' : 'none';
+    el['bb-play-icon'].style.display  = isPlaying ? 'none' : '';
+    el['bb-pause-icon'].style.display = isPlaying ? '' : 'none';
   };
   const setQueueButton = (visible) => {
-    if (el['btn-next']) el['btn-next'].style.display = visible ? '' : 'none';
+    el['btn-next'].style.display = visible ? '' : 'none';
+  };
+  const setStatus = (cls, text) => {
+    el['status-dot'].classList.remove('playing', 'paused');
+    if (cls) el['status-dot'].classList.add(cls);
+    el['status-text'].textContent = text;
+    el['bottom-bar'].classList.toggle('is-playing', state.playing);
+    el['bottom-bar'].classList.toggle('is-paused', state.paused);
   };
 
   window.addEventListener('piano:playback_state', (e) => {
@@ -746,96 +1369,118 @@ function setupEngineEvents() {
     const kind = d.kind;   // 'sheet' | 'midi' | null
     if (d.state === 'started') {
       state.playing = true; state.paused = false;
+      state.countingDown = false;
       state.playingKind = kind;
-      state.startedAt = performance.now();
-      state.pausedAt = 0;
-      state.pauseAcc = 0;
-      el['status-dot'].classList.add('playing');
-      el['status-dot'].classList.remove('paused');
-      el['status-text'].textContent = 'Playing';
-      el['bb-sub'].textContent =
-        state.queue.length ? `playing · queue: ${state.queue.length} songs`
-                            : 'playing…';
+      if (typeof d.index === 'number') state.playingIndex = d.index;
+      el['countdown-overlay'].classList.remove('show');
+      el['countdown-label'].textContent = '';
+      viz.lastSec = -1;
+      resetSheetStrip();
+      clockSet(0, true);
+      loadVizSongByIndex(state.playingIndex).then(() => {
+        renderTransportInfo(); updateStageLabel();
+      });
+      setStatus('playing', 'Playing');
       setPlayingIcon(true);
       setQueueButton(state.queue.length > 0);
+      renderCompactQueue();
+      maybeAutoCompact();
+      refreshLibrary();
       refreshQueueUI();
-      if (kind === 'midi') startRollAnimation();
+      renderTransportInfo();
+      updateStageLabel();
+      vizKick();
     }
     if (d.state === 'paused') {
       state.paused = true;
-      state.pausedAt = performance.now();
-      el['status-dot'].classList.remove('playing');
-      el['status-dot'].classList.add('paused');
-      el['status-text'].textContent = 'Paused';
-      el['bb-sub'].textContent = 'paused';
+      clockPause();
+      setStatus('paused', 'Paused');
       setPlayingIcon(false);
-      if (state.playingKind === 'midi') pauseRollAnimation();
+      renderTransportInfo();
+      updateStageLabel();
+      vizKick();
     }
     if (d.state === 'resumed') {
       state.paused = false;
-      if (state.pausedAt > 0) {
-        state.pauseAcc += performance.now() - state.pausedAt;
-        state.pausedAt = 0;
-      }
-      el['status-dot'].classList.add('playing');
-      el['status-dot'].classList.remove('paused');
-      el['status-text'].textContent = 'Playing';
-      el['bb-sub'].textContent = 'playing…';
+      clockResume();
+      setStatus('playing', 'Playing');
       setPlayingIcon(true);
-      if (state.playingKind === 'midi') resumeRollAnimation();
+      renderTransportInfo();
+      updateStageLabel();
+      vizKick();
     }
     if (d.state === 'finished' || d.state === 'stopped') {
       state.playing = false; state.paused = false;
+      state.countingDown = false;
       state.playingKind = null;
-      el['status-dot'].classList.remove('playing', 'paused');
-      el['status-text'].textContent = 'Ready';
-      el['bb-sub'].textContent = d.state === 'finished' ? 'finished' : 'ready';
+      state.playingIndex = -1;
       el['countdown-label'].textContent = '';
       el['countdown-overlay'].classList.remove('show');
+      setStatus(null, d.state === 'finished' ? 'Finished' : 'Ready');
       setPlayingIcon(false);
-      stopRollAnimation();
-      // Reset progress bar and counters cleanly so the next song starts
-      // from a clean slate
-      setProgress(0);
+      clockSet(0, false);
+      resetSheetStrip();
       el['elapsed'].textContent = '0:00';
-      el['played-count'].textContent = '0';
-      // Clear all sheet-strip highlights and reset scroll
-      sheetStrip.tokens.forEach(t => t.classList.remove('active', 'recent'));
-      sheetStrip.activeIdx = -1;
-      if (el['np-strip']) el['np-strip'].style.transform = '';
+      // Stage returns to the selected song
+      if (state.current && (!viz.song
+          || viz.song._index !== state.current._index)) {
+        setVizSong(state.current);
+      }
+      renderTransportInfo();
+      if (d.state === 'finished') el['bb-sub'].textContent = 'finished';
+      refreshLibrary();
+      renderCompactQueue();
+      updateStageLabel();
+      vizKick();
     }
   });
 
   window.addEventListener('piano:countdown', (e) => {
     const n = e.detail.value;
     if (n > 0) {
+      if (!state.countingDown && state.current) setVizSong(state.current);
+      state.countingDown = true;
+      maybeAutoCompact();
       el['countdown-overlay'].classList.add('show');
       el['countdown-number'].textContent = n;
       el['countdown-label'].textContent = `starting in ${n}s`;
-      el['countdown-number'].style.animation = 'none';
-      void el['countdown-number'].offsetHeight;
-      el['countdown-number'].style.animation = '';
+      // restart number pop + ring sweep
+      for (const node of [el['countdown-number'], el['countdown-arc']]) {
+        node.style.animation = 'none';
+        void node.getBoundingClientRect();
+        node.style.animation = '';
+      }
+      el['countdown-arc'].classList.add('run');
+      // Pre-roll the stage so the first notes arrive exactly at start
+      clockSet(-n, true);
+      renderTransportInfo();
+      updateStageLabel();
+      vizKick();
     } else {
       el['countdown-overlay'].classList.remove('show');
+      el['countdown-arc'].classList.remove('run');
       el['countdown-label'].textContent = '';
+      if (state.countingDown && !state.playing) {
+        state.countingDown = false;
+        updateStageLabel();
+      }
     }
   });
 
   window.addEventListener('piano:sheet_event', (e) => {
     const d = e.detail;
     el['played-count'].textContent = d.note_idx;
-    if (d.notes_total) setProgress(d.note_idx / d.notes_total);
     setSheetActive(d.i);
-    el['elapsed'].textContent = formatTime(
-      (performance.now() - state.startedAt - state.pauseAcc) / 1000);
+    const r = viz.roll;
+    if (r && r.events_t && state.playingKind === 'sheet') {
+      clockSync(r.events_t[d.i], 0.35, 0.012, 0.35);
+    }
   });
 
   window.addEventListener('piano:midi_event', (e) => {
     const d = e.detail;
     el['played-count'].textContent = d.cluster_idx;
-    if (d.total) setProgress(d.cluster_idx / d.total);
-    el['elapsed'].textContent = formatTime(
-      (performance.now() - state.startedAt - state.pauseAcc) / 1000);
+    if (state.playingKind === 'midi') clockSync(d.time, 0.4, 0.06, 0.5);
   });
 
   window.addEventListener('piano:autoplay_advancing', (e) => {
@@ -845,15 +1490,38 @@ function setupEngineEvents() {
 
   window.addEventListener('piano:queue_finished', () => {
     el['bb-sub'].textContent = 'queue finished';
+    showToast('Queue finished', 'success');
   });
+
+  window.addEventListener('piano:update_progress', (e) => onUpdateProgress(e.detail));
 }
 
 /* ─── UI-only listeners (work before bridge is ready) ────────────────── */
 function setupUiOnlyListeners() {
-  document.querySelectorAll('.tab').forEach(tab => {
+  document.querySelectorAll('.nav-btn').forEach(tab => {
     tab.addEventListener('click', () => switchPage(tab.dataset.tab));
   });
+  window.addEventListener('resize', moveNavIndicator);
   el['btn-min'].addEventListener('click', () => callApi('minimize'));
+  // Settings + Help popout
+  el['btn-settings'].addEventListener('click', () =>
+    openPopout(state.popSection.startsWith('help') ? 'appearance'
+                                                    : state.popSection));
+  el['btn-help'].addEventListener('click', () =>
+    openPopout(state.popSection.startsWith('help') ? state.popSection
+                                                    : 'help-notation'));
+  el['popout-nav'].querySelectorAll('.pn-btn').forEach(b =>
+    b.addEventListener('click', () => showPopSection(b.dataset.pop)));
+  el['popout-close'].addEventListener('click', closePopout);
+  el['popout-backdrop'].addEventListener('click', closePopout);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || hkCapture) return;
+    if (document.querySelector('.modal.show')) return;   // dialog owns Esc
+    if (el['popout'].classList.contains('show')) {
+      e.preventDefault();
+      closePopout();
+    }
+  });
   el['btn-close'].addEventListener('click', () => {
     callApi('close_window').then(() => { try { window.close(); } catch(e){} });
   });
@@ -861,12 +1529,12 @@ function setupUiOnlyListeners() {
     c.addEventListener('click', () => insertAtCursor(c.dataset.insert));
   });
 
-  // Titlebar drag
-  const dragRegion = document.querySelector('.titlebar-drag');
-  if (dragRegion) {
-    dragRegion.addEventListener('mousedown', (e) => {
+  // Titlebar drag — anywhere on the bar that isn't a control
+  const bar = document.querySelector('.titlebar');
+  if (bar) {
+    bar.addEventListener('mousedown', (e) => {
       if (e.button !== 0) return;
-      if (e.target.closest('.titlebar-controls')) return;
+      if (e.target.closest('button, .nav, input')) return;
       startDrag(e);
     });
   }
@@ -890,7 +1558,7 @@ function setupListeners() {
       document.querySelectorAll('.filter-pill').forEach(x =>
         x.classList.toggle('active', x === p));
       state.filter = p.dataset.filter;
-      refreshLibrary();
+      refreshLibrary(true);
     });
   });
 
@@ -905,6 +1573,30 @@ function setupListeners() {
   });
   el['btn-stop'].addEventListener('click', stop);
   el['btn-next'].addEventListener('click', skipToNextInQueue);
+  el['btn-prev'].addEventListener('click', restartSong);
+
+  // Compact mode
+  el['btn-compact'].addEventListener('click', () => setCompact(!state.compact));
+  el['compact-tabs'].querySelectorAll('.ct-btn').forEach(b =>
+    b.addEventListener('click', () => setCompactTab(b.dataset.ctab)));
+  el['tg-compact-playing'].addEventListener('click', () => {
+    const v = state.settings.compact_while_playing === false;
+    state.settings.compact_while_playing = v;
+    setToggle(el['tg-compact-playing'], v);
+    callApi('update_setting', 'compact_while_playing', v);
+  });
+  // Clicking into Roblox mid-song → shrink to the compact player.
+  window.addEventListener('blur', maybeAutoCompact);
+
+  // Space = play / pause while the app is focused (not while typing)
+  document.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space' || hkCapture) return;
+    if (e.target.closest('input, textarea, button, [contenteditable]')) return;
+    if (document.querySelector('.modal.show')) return;
+    if (el['popout'].classList.contains('show')) return;
+    e.preventDefault();
+    if (state.playing) togglePause(); else play();
+  });
 
   // Title favorite
   el['title-fav'].addEventListener('click', async () => {
@@ -913,7 +1605,31 @@ function setupListeners() {
     state.songs = await window.pywebview.api.list_songs();
     state.current.favorite = state.songs[state.selected].favorite;
     syncTitleFav();
+    const b = el['title-fav'];
+    b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop');
     refreshLibrary();
+  });
+
+  // Visualizer quick controls (stage) + Settings segmented controls
+  document.querySelectorAll('[data-viz-layout]').forEach(b =>
+    b.addEventListener('click', () => setVizOption('viz_layout', b.dataset.vizLayout)));
+  document.querySelectorAll('[data-viz-keys]').forEach(b =>
+    b.addEventListener('click', () => setVizOption('viz_keys', b.dataset.vizKeys)));
+  el['tg-key-labels'].addEventListener('click', () =>
+    setVizOption('key_labels', !viz.labels));
+
+  // Window: always on top (titlebar pin + Settings toggle)
+  el['btn-pin'].addEventListener('click', () =>
+    setOnTop(!(state.settings && state.settings.always_on_top)));
+  el['tg-on-top'].addEventListener('click', () =>
+    setOnTop(!(state.settings && state.settings.always_on_top)));
+
+  // Reduce motion
+  el['tg-reduce-motion'].addEventListener('click', () => {
+    const v = !(state.settings && state.settings.reduce_motion);
+    state.settings.reduce_motion = v;
+    applyReduceMotion(v);
+    callApi('update_setting', 'reduce_motion', v);
   });
 
   // Sheet editor
@@ -942,18 +1658,16 @@ function setupListeners() {
   el['btn-delete-midi'].addEventListener('click', deleteSelected);
 
   // Theme segmented
-  if (el['theme-segmented']) {
-    el['theme-segmented'].querySelectorAll('.seg').forEach(seg => {
-      seg.addEventListener('click', () => {
-        const mode = seg.dataset.themeMode;
-        state.settings.theme = mode;
-        applyTheme(mode);
-        syncThemeSegmented(mode);
-        callApi('update_setting', 'theme', mode);
-        drawMidiRoll();
-      });
+  el['theme-segmented'].querySelectorAll('.seg').forEach(seg => {
+    seg.addEventListener('click', () => {
+      const mode = seg.dataset.themeMode;
+      state.settings.theme = mode;
+      applyTheme(mode);
+      syncThemeSegmented(mode);
+      callApi('update_setting', 'theme', mode);
+      vizThemeChanged();
     });
-  }
+  });
 
   // Theme preset cards
   el['theme-grid'].querySelectorAll('.theme-card').forEach(card => {
@@ -966,14 +1680,14 @@ function setupListeners() {
         if (state.settings) state.settings.accent = null;
         callApi('update_setting', 'accent', null);
       }
-      drawMidiRoll();
+      vizThemeChanged();
     });
   });
 
   // Custom accent picker — only persists when Custom preset is active
   el['accent-picker'].addEventListener('input', () => {
     applyAccent(el['accent-picker'].value);
-    drawMidiRoll();
+    vizThemeChanged();
   });
   el['accent-picker'].addEventListener('change', () => {
     // Picking a color implies the user wants Custom mode
@@ -986,7 +1700,7 @@ function setupListeners() {
     applyAccent(hex);
     callApi('update_setting', 'preset', 'custom');
     callApi('update_setting', 'accent', hex);
-    drawMidiRoll();
+    vizThemeChanged();
   });
   el['accent-reset'].addEventListener('click', () => {
     // Reset Custom back to the blue default
@@ -997,13 +1711,17 @@ function setupListeners() {
     applyPreset('blue');
     callApi('update_setting', 'preset', 'blue');
     callApi('update_setting', 'accent', null);
-    drawMidiRoll();
+    vizThemeChanged();
   });
 
-  // Update checker buttons
-  if (el['btn-update-check']) {
-    el['btn-update-check'].addEventListener('click', () => checkForUpdates());
-  }
+  // Updates
+  el['btn-update-check'].addEventListener('click', () => checkForUpdates());
+  el['btn-update-install'].addEventListener('click', updateAndRestart);
+  el['btn-update-download'].addEventListener('click', () => {
+    const url = el['btn-update-download'].dataset.url;
+    if (url) callApi('open_url', url);
+  });
+  el['btn-update-badge'].addEventListener('click', () => openPopout('about'));
 
   // Hotkey change buttons
   document.querySelectorAll('.hk-change').forEach(btn => {
@@ -1015,12 +1733,6 @@ function setupListeners() {
       }
     });
   });
-  if (el['btn-update-download']) {
-    el['btn-update-download'].addEventListener('click', () => {
-      const url = el['btn-update-download'].dataset.url;
-      if (url) callApi('open_url', url);
-    });
-  }
 
   // Countdown + gap steppers
   el['cd-minus'].addEventListener('click', () => adjustCountdown(-1));
@@ -1060,20 +1772,44 @@ function setupListeners() {
 
 /* ─── Actions ────────────────────────────────────────────────────────── */
 function switchPage(name) {
+  state.page = name;
   document.querySelectorAll('.page').forEach(p =>
     p.classList.toggle('active', p.dataset.page === name));
-  document.querySelectorAll('.tab').forEach(t =>
+  document.querySelectorAll('.nav-btn').forEach(t =>
     t.classList.toggle('active', t.dataset.tab === name));
-  if (name === 'play' && el['midi-view'].classList.contains('show')) {
-    requestAnimationFrame(() => { resizeMidiRoll(); drawMidiRoll(); });
-  }
+  moveNavIndicator();
+  if (name === 'play') requestAnimationFrame(() => { resizeViz(); vizKick(); });
   if (name === 'queue') refreshQueueUI();
+}
+
+function moveNavIndicator() {
+  const active = document.querySelector('.nav-btn.active');
+  const ind = el['nav-indicator'];
+  if (!active || !ind) return;
+  ind.style.width = active.offsetWidth + 'px';
+  ind.style.transform = `translateX(${active.offsetLeft}px)`;
+}
+
+async function setOnTop(on) {
+  const v = await callApi('set_always_on_top', !!on);
+  const pinned = v === null ? !!on : !!v;
+  if (state.settings) state.settings.always_on_top = pinned;
+  el['btn-pin'].setAttribute('aria-pressed', pinned ? 'true' : 'false');
+  setToggle(el['tg-on-top'], pinned);
+  showToast(pinned ? 'Pinned — staying on top' : 'Unpinned');
+}
+
+function applyReduceMotion(on) {
+  document.body.classList.toggle('reduce-motion', !!on);
+  setToggle(el['tg-reduce-motion'], !!on);
+  if (on) viz.particles.length = 0;
 }
 
 async function newSong() {
   const rec = await window.pywebview.api.new_song();
   state.current = rec;
   state.selected = -1;
+  refreshLibrary();
   syncEditorToSong(rec);
   switchPage('edit');
   el['ed-name'].focus();
@@ -1081,7 +1817,10 @@ async function newSong() {
 }
 
 async function play() {
-  if (state.selected < 0) return;
+  if (state.selected < 0) {
+    showToast('Pick a song from the library first');
+    return;
+  }
   await window.pywebview.api.play(state.selected);
 }
 async function togglePause() {
@@ -1111,6 +1850,7 @@ async function saveSheetSong() {
   await selectSong(state.selected);
   refreshLibrary();
   flash(el['ed-status'], 'Saved ✓');
+  showToast(`Saved "${record.name}"`, 'success');
 }
 
 async function saveMidiSong() {
@@ -1123,6 +1863,7 @@ async function saveMidiSong() {
   state.songs = await window.pywebview.api.save_song(record);
   await selectSong(state.selected);
   refreshLibrary();
+  showToast(`Saved "${record.name}"`, 'success');
 }
 
 async function deleteSelected() {
@@ -1133,17 +1874,25 @@ async function deleteSelected() {
     { danger: true, confirmText: 'Delete' }
   );
   if (!ok) return;
-  state.songs = await window.pywebview.api.delete_song(state.selected);
+  const deleted = state.selected;
+  state.songs = await window.pywebview.api.delete_song(deleted);
   state.selected = -1;
   state.current  = null;
+  if (state.playingIndex === deleted) state.playingIndex = -1;
+  else if (state.playingIndex > deleted) state.playingIndex -= 1;
   renderSelectedSong();
   refreshLibrary();
+  refreshQueueUI();
   switchPage('play');
+  showToast('Song deleted');
 }
 
 /* ─── MIDI import modal ──────────────────────────────────────────────── */
 async function openMidiDialog() {
-  const path = await window.pywebview.api.open_midi_dialog();
+  state.nativeDialog = true;
+  let path;
+  try { path = await window.pywebview.api.open_midi_dialog(); }
+  finally { state.nativeDialog = false; }
   if (!path) return;
   const info = await window.pywebview.api.midi_preview(path);
   if (info.error) {
@@ -1179,6 +1928,130 @@ async function confirmMidiImport() {
   refreshLibrary();
   await selectSong(res.index);
   switchPage('play');
+  showToast('MIDI imported', 'success');
+}
+
+/* ─── Settings + Help popout ─────────────────────────────────────────── */
+function openPopout(section) {
+  if (state.compact) setCompact(false);
+  cancelHotkeyCapture();
+  showPopSection(section || state.popSection);
+  el['popout'].classList.add('show');
+  el['popout'].setAttribute('aria-hidden', 'false');
+}
+function closePopout() {
+  cancelHotkeyCapture();
+  el['popout'].classList.remove('show');
+  el['popout'].setAttribute('aria-hidden', 'true');
+}
+function showPopSection(name) {
+  const sec = document.querySelector(`.pop-section[data-pop-section="${name}"]`);
+  if (!sec) return;
+  if (hkCapture && name !== 'hotkeys') cancelHotkeyCapture();
+  state.popSection = name;
+  document.querySelectorAll('.pop-section').forEach(p =>
+    p.classList.toggle('active', p === sec));
+  el['popout-nav'].querySelectorAll('.pn-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.pop === name));
+  document.getElementById('popout-body').scrollTop = 0;
+}
+
+/* ─── Compact mode (small player pinned over the game) ───────────────── */
+async function setCompact(on) {
+  on = !!on;
+  if (on === state.compact) return;
+  if (on) closePopout();
+  const r = await callApi('set_compact', on);
+  state.compact = on;
+  document.body.classList.toggle('compact', on);
+  el['btn-compact'].setAttribute('aria-pressed', on ? 'true' : 'false');
+  el['btn-compact'].title = on ? 'Expand' : 'Compact player';
+  const pinned = r ? !!r.on_top : (on || !!state.settings.always_on_top);
+  el['btn-pin'].setAttribute('aria-pressed', pinned ? 'true' : 'false');
+  renderCompactQueue();
+  requestAnimationFrame(() => {
+    moveNavIndicator();
+    resizeViz();
+    vizKick();
+  });
+}
+function maybeAutoCompact() {
+  if (state.compact || state.nativeDialog) return;
+  if (!state.settings || state.settings.compact_while_playing === false) return;
+  if (!(state.playing || state.countingDown)) return;
+  if (document.hasFocus()) return;          // still in the app
+  setCompact(true);
+}
+function setCompactTab(name) {
+  document.body.dataset.ctab = name;
+  el['compact-tabs'].querySelectorAll('.ct-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.ctab === name));
+  if (name === 'songs') {
+    const sel = el['song-list'].querySelector('.song-item.active');
+    if (sel) sel.scrollIntoView({ block: 'nearest' });
+  }
+}
+function renderCompactQueue() {
+  const list = el['cq-list'];
+  if (!list) return;
+  list.innerHTML = '';
+  el['cq-count'].textContent = state.queue.length;
+  el['cq-empty'].style.display = state.queue.length ? 'none' : '';
+  state.queue.forEach((songIdx, pos) => {
+    const s = state.songs[songIdx];
+    if (!s) return;
+    const item = document.createElement('div');
+    item.className = 'queue-item' + (s.kind === 'midi' ? ' midi' : '')
+      + ((state.playing || state.countingDown) && state.playingIndex === songIdx
+          ? ' now-playing' : '');
+    item.title = 'Double-click to play';
+    item.innerHTML = `
+      <span class="queue-item-pos">${pos + 1}</span>
+      <span class="queue-item-name"></span>
+      <div class="queue-item-actions">
+        <button class="qi-btn" title="Move up"><svg viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="2"><path
+          d="M18 15l-6-6-6 6"/></svg></button>
+        <button class="qi-btn" title="Move down"><svg viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="2"><path
+          d="M6 9l6 6 6-6"/></svg></button>
+        <button class="qi-btn qi-remove" title="Remove"><svg viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="2"><line x1="18"
+          y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>`;
+    item.querySelector('.queue-item-name').textContent = s.name;
+    const btns = item.querySelectorAll('.qi-btn');
+    btns[0].addEventListener('click', () => queueMove(pos, pos - 1));
+    btns[1].addEventListener('click', () => queueMove(pos, pos + 1));
+    btns[2].addEventListener('click', () => queueRemove(songIdx));
+    item.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.qi-btn')) return;
+      selectSong(songIdx).then(play);
+    });
+    list.appendChild(item);
+  });
+}
+function syncSongQueueMarks() {
+  el['song-list'].querySelectorAll('.song-item').forEach(item => {
+    const i = +item.dataset.index;
+    const b = item.querySelector('.song-q');
+    if (!b) return;
+    const q = state.queue.includes(i);
+    b.classList.toggle('in-queue', q);
+    b.textContent = q ? '✓' : '+';
+    b.title = q ? 'Remove from queue' : 'Add to queue';
+  });
+}
+async function toggleQueued(i) {
+  if (state.queue.includes(i)) await window.pywebview.api.queue_remove(i);
+  else                         await window.pywebview.api.queue_add(i);
+  await refreshQueueUI();
+}
+async function restartSong() {
+  const idx = (state.playing || state.countingDown) ? state.playingIndex
+                                                    : state.selected;
+  if (idx < 0) return;
+  await window.pywebview.api.play(idx);
 }
 
 /* ─── Queue ──────────────────────────────────────────────────────────── */
@@ -1196,7 +2069,8 @@ async function refreshQueueUI() {
       const item = document.createElement('div');
       item.className = 'queue-item'
         + (s.kind === 'midi' ? ' midi' : '')
-        + (state.playing && state.selected === songIdx ? ' now-playing' : '');
+        + (state.playing && state.playingIndex === songIdx ? ' now-playing' : '');
+      item.style.animationDelay = Math.min(pos, 12) * 25 + 'ms';
       item.innerHTML = `
         <span class="queue-item-pos">${pos + 1}</span>
         <span class="queue-item-icon">${s.kind === 'midi' ? '♬' : '♪'}</span>
@@ -1227,6 +2101,8 @@ async function refreshQueueUI() {
     });
   }
   refreshQueuePicker();
+  renderCompactQueue();
+  syncSongQueueMarks();
 }
 
 function refreshQueuePicker() {
@@ -1282,6 +2158,7 @@ async function startQueue() {
   }
   await window.pywebview.api.queue_play(
     state.settings.autoplay_gap ?? 2);
+  switchPage('play');
 }
 async function skipToNextInQueue() {
   if (state.queue.length === 0) return;
@@ -1290,13 +2167,14 @@ async function skipToNextInQueue() {
   await window.pywebview.api.queue_skip_next();
 }
 
-/* ─── Theme ──────────────────────────────────────────────────────────── */
 /* ─── Hotkey configuration ───────────────────────────────────────────── */
 function refreshHotkeyUI(hk) {
   if (!hk) return;
-  if (el['hk-play'])  el['hk-play'].textContent  = hk.play;
-  if (el['hk-pause']) el['hk-pause'].textContent = hk.pause;
-  if (el['hk-stop'])  el['hk-stop'].textContent  = hk.stop;
+  el['hk-play'].textContent  = hk.play;
+  el['hk-pause'].textContent = hk.pause;
+  el['hk-stop'].textContent  = hk.stop;
+  el['btn-play'].title = `Play / Pause (${hk.play})`;
+  el['btn-stop'].title = `Stop (${hk.stop})`;
   // Live kbds on the Guide page
   document.querySelectorAll('.hk-live-play')
     .forEach(k => k.textContent = hk.play);
@@ -1304,6 +2182,7 @@ function refreshHotkeyUI(hk) {
     .forEach(k => k.textContent = hk.pause);
   document.querySelectorAll('.hk-live-stop')
     .forEach(k => k.textContent = hk.stop);
+  updateStageLabel();
 }
 
 let hkCapture = null;   // { action, btn } while waiting for a keypress
@@ -1348,6 +2227,8 @@ async function onHotkeyCaptureKey(e) {
   const r = await callApi('set_hotkey', action, name);
   if (r && r.ok) {
     refreshHotkeyUI(r.hotkeys);
+    showToast(`${action[0].toUpperCase() + action.slice(1)} hotkey set to ${name}`,
+              'success');
   } else {
     el['hk-error'].textContent = (r && r.error) || 'Could not set hotkey';
     el['hk-error'].style.display = '';
@@ -1355,15 +2236,13 @@ async function onHotkeyCaptureKey(e) {
   }
 }
 
-/* ─── Version checker ────────────────────────────────────────────────── */
-async function checkForUpdates() {
-  if (!el['update-dot'] || !el['update-text']) return;
-
-  // Set "checking" state immediately
+/* ─── Updates: check → (one click) download → install → restart ─────── */
+async function checkForUpdates(silent = false) {
+  if (state.updateBusy) return;
   el['update-dot'].className = 'update-dot checking';
   el['update-text'].textContent = 'Checking for updates…';
   el['update-actions'].style.display = 'none';
-  el['btn-update-download'].style.display = 'none';
+  el['update-progress'].style.display = 'none';
 
   let result;
   try {
@@ -1372,36 +2251,127 @@ async function checkForUpdates() {
     console.error('[updates]', e);
     result = null;
   }
+  state.update = result;
+
+  el['btn-update-install'].style.display = 'none';
+  el['btn-update-download'].style.display = 'none';
+  el['update-actions'].style.display = '';
 
   if (!result || !result.ok) {
     el['update-dot'].className = 'update-dot error';
     el['update-text'].textContent =
       result?.error || 'Could not check for updates';
-    el['update-actions'].style.display = '';
-    el['btn-update-download'].style.display = 'none';
     el['btn-update-check'].textContent = 'Try Again';
+    el['btn-update-badge'].style.display = 'none';
     return;
   }
 
-  const { current, latest, up_to_date, download_url, release_url, source } = result;
+  const { current, latest, up_to_date, download_url, release_url } = result;
+  el['btn-update-check'].textContent = 'Check Again';
 
   if (up_to_date) {
     el['update-dot'].className = 'update-dot uptodate';
     el['update-text'].innerHTML =
       `You're up to date — <strong>v${escapeHtml(current)}</strong>`;
-    el['update-actions'].style.display = '';
-    el['btn-update-download'].style.display = 'none';
-    el['btn-update-check'].textContent = 'Check Again';
+    el['btn-update-badge'].style.display = 'none';
+    el['pn-update-dot'].style.display = 'none';
+    if (!silent) showToast('Piano Player is up to date', 'success');
+    return;
+  }
+
+  el['update-dot'].className = 'update-dot available';
+  el['update-text'].innerHTML =
+    `Version <strong>v${escapeHtml(latest)}</strong> is available! `
+    + `<span style="color:var(--text-3)">`
+    + `(you're on v${escapeHtml(current)})</span>`;
+  el['btn-update-badge'].style.display = '';
+  el['btn-update-badge'].title = `Version v${latest} is available`;
+  el['pn-update-dot'].style.display = '';
+  const manual = release_url || download_url;
+  if (result.can_self_update) {
+    el['btn-update-install'].style.display = '';
+    if (manual) {
+      el['btn-update-download'].style.display = '';
+      el['btn-update-download'].dataset.url = manual;
+      el['btn-update-download'].lastChild.textContent = ' Release Notes';
+    }
   } else {
-    el['update-dot'].className = 'update-dot available';
-    el['update-text'].innerHTML =
-      `Version <strong>v${escapeHtml(latest)}</strong> is available! `
-      + `<span style="color:var(--text-3)">`
-      + `(you're on v${escapeHtml(current)})</span>`;
-    el['update-actions'].style.display = '';
+    // Running from source / macOS: notify only, link to the download
     el['btn-update-download'].style.display = '';
     el['btn-update-download'].dataset.url = download_url || release_url;
-    el['btn-update-check'].textContent = 'Check Again';
+    el['btn-update-download'].lastChild.textContent = ' Download Update';
+  }
+  if (silent) showToast(`Update v${latest} is available`);
+}
+
+async function updateAndRestart() {
+  if (state.updateBusy) return;
+  if (state.playing || state.countingDown) {
+    const ok = await showConfirm('Stop playback and update?',
+      'The song will stop, the update installs, and Piano Player restarts '
+      + 'by itself.', { confirmText: 'Update & Restart' });
+    if (!ok) return;
+  }
+  state.updateBusy = true;
+  el['btn-update-install'].disabled = true;
+  el['btn-update-check'].disabled = true;
+  el['update-dot'].className = 'update-dot downloading';
+  el['update-text'].textContent = 'Starting download…';
+  el['update-progress'].style.display = '';
+  el['update-progress-fill'].classList.add('indeterminate');
+  el['update-progress-text'].textContent = '';
+  const r = await callApi('download_update');
+  if (!r || r.error) {
+    onUpdateProgress({ state: 'error',
+                       error: (r && r.error) || 'Could not start the download' });
+  }
+}
+
+async function onUpdateProgress(d) {
+  if (!d) return;
+  const fill = el['update-progress-fill'];
+  if (d.state === 'downloading') {
+    el['update-progress'].style.display = '';
+    const mb = (b) => (b / 1048576).toFixed(1);
+    if (d.total > 0) {
+      const pct = Math.min(100, Math.round(d.received / d.total * 100));
+      fill.classList.remove('indeterminate');
+      fill.style.width = pct + '%';
+      el['update-progress-text'].textContent = pct + '%';
+      el['update-text'].textContent =
+        `Downloading update… ${mb(d.received)} / ${mb(d.total)} MB`;
+    } else {
+      fill.classList.add('indeterminate');
+      el['update-progress-text'].textContent = '';
+      el['update-text'].textContent = `Downloading update… ${mb(d.received)} MB`;
+    }
+  } else if (d.state === 'ready') {
+    fill.classList.remove('indeterminate');
+    fill.style.width = '100%';
+    el['update-progress-text'].textContent = '100%';
+    el['update-text'].textContent = 'Installing — Piano Player will restart…';
+    showToast('Update downloaded — restarting', 'success');
+    const r = await callApi('install_update');
+    if (!r || r.error) {
+      onUpdateProgress({ state: 'error',
+                         error: (r && r.error) || 'Install failed' });
+    }
+  } else if (d.state === 'error') {
+    state.updateBusy = false;
+    fill.classList.remove('indeterminate');
+    el['update-progress'].style.display = 'none';
+    el['btn-update-install'].disabled = false;
+    el['btn-update-check'].disabled = false;
+    el['update-dot'].className = 'update-dot error';
+    el['update-text'].textContent = 'Update failed: ' + (d.error || 'unknown error');
+    const u = state.update;
+    const manual = u && (u.release_url || u.download_url);
+    if (manual) {
+      el['btn-update-download'].style.display = '';
+      el['btn-update-download'].dataset.url = manual;
+      el['btn-update-download'].lastChild.textContent = ' Download Manually';
+    }
+    showToast('Update failed — you can download it manually', 'error', 4000);
   }
 }
 
@@ -1413,6 +2383,7 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+/* ─── Theme ──────────────────────────────────────────────────────────── */
 function applyTheme(t) {
   let effective = t;
   if (!t || t === 'system') {
@@ -1429,14 +2400,13 @@ function watchSystemTheme() {
     if (state.settings && (state.settings.theme === 'system'
                              || !state.settings.theme)) {
       applyTheme('system');
-      drawMidiRoll();
+      vizThemeChanged();
     }
   };
   if (mq.addEventListener) mq.addEventListener('change', onChange);
   else if (mq.addListener) mq.addListener(onChange);
 }
 function syncThemeSegmented(mode) {
-  if (!el['theme-segmented']) return;
   el['theme-segmented'].querySelectorAll('.seg').forEach(seg => {
     seg.classList.toggle('active', seg.dataset.themeMode === (mode || 'system'));
   });
@@ -1460,19 +2430,14 @@ function applyPreset(name) {
     document.documentElement.style.removeProperty('--note-now');
   }
   // Card visual selection
-  if (el['theme-grid']) {
-    el['theme-grid'].querySelectorAll('.theme-card').forEach(c =>
-      c.classList.toggle('active', c.dataset.themePreset === name));
-  }
+  el['theme-grid'].querySelectorAll('.theme-card').forEach(c =>
+    c.classList.toggle('active', c.dataset.themePreset === name));
   // Toggle the Custom Accent section's visibility
-  if (el['custom-accent-section']) {
-    el['custom-accent-section'].style.display =
-      name === 'custom' ? '' : 'none';
-  }
+  el['custom-accent-section'].style.display = name === 'custom' ? '' : 'none';
   // Sync the color input to the current accent
   const css = getComputedStyle(document.documentElement);
   const hex = css.getPropertyValue('--accent').trim();
-  if (hex && el['accent-picker']) {
+  if (hex) {
     el['accent-picker'].value = hex.startsWith('#') ? hex : '#4a9eff';
     el['accent-hex'].textContent = el['accent-picker'].value.toUpperCase();
   }
@@ -1486,8 +2451,8 @@ function applyAccent(hex) {
   document.documentElement.style.setProperty('--accent-d', shadeHex(hex, -28));
   document.documentElement.style.setProperty('--accent-sub', hexToRgba(hex, 0.14));
   document.documentElement.style.setProperty('--note-now', hex);
-  if (el['accent-picker']) el['accent-picker'].value = hex;
-  if (el['accent-hex'])    el['accent-hex'].textContent = hex.toUpperCase();
+  el['accent-picker'].value = hex;
+  el['accent-hex'].textContent = hex.toUpperCase();
 }
 function shadeHex(hex, pct) {
   hex = hex.replace('#', '');
@@ -1557,7 +2522,7 @@ function onGestureMove(e) {
     let newX = gesture.origX, newY = gesture.origY;
     let newW = gesture.origW, newH = gesture.origH;
     const edge = gesture.edge;
-    const MIN_W = 960, MIN_H = 640;
+    const MIN_W = state.compact ? 260 : 820, MIN_H = state.compact ? 360 : 540;
     if (edge.includes('e')) newW = Math.max(MIN_W, gesture.origW + dx);
     if (edge.includes('w')) {
       newW = Math.max(MIN_W, gesture.origW - dx);
@@ -1607,7 +2572,6 @@ function setSlider(key, val) {
   if (!row) return;
   const input = row.querySelector('input');
   if (key === 'swing') input.value = val;
-  else if (key === 'human') input.value = Math.round(val * 100);
   else input.value = Math.round(val * 100);
   updateSliderLabel(row, key, +input.value);
 }
@@ -1620,6 +2584,11 @@ function updateSliderLabel(row, key, v) {
 }
 function setProgress(p) {
   el['progress-fill'].style.width = (Math.max(0, Math.min(1, p)) * 100) + '%';
+}
+function resetProgress() {
+  setProgress(0);
+  el['elapsed'].textContent = '0:00';
+  viz.lastSec = -1;
 }
 function formatTime(s) {
   if (!s || s < 0) s = 0;
