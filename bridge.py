@@ -23,7 +23,7 @@ import queue
 from pathlib import Path
 
 from core import (
-    parse_sheet, sheet_stats, estimate_duration, format_time,
+    parse_sheet, sheet_stats, estimate_duration, format_time, sheet_timeline,
     midi_load, midi_native_schedule, midi_suggest_transpose,
     SheetEngine, MidiEngine,
     load_songs, save_songs, load_settings, save_settings,
@@ -31,7 +31,10 @@ from core import (
     DATA_DIR, MIDI_DIR,
     SHEET_DEFAULTS, APP_DEFAULTS,
     KEY_AVAILABLE,
+    ROBLOX_PIANO_KEYS, MIDI_LOW,
 )
+
+APP_VERSION = '2.0.0'
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -51,6 +54,11 @@ class _State:
         self.queue        = []       # list of song indices (ints)
         self.autoplay     = False    # if True, advance on finished
         self.autoplay_gap = 2        # seconds between songs in autoplay
+        # ── Self-updater ───────────────────────────────────────────────
+        self.update_info  = None     # last successful check (trusted, py-side)
+        self.update_file  = None     # Path of a verified downloaded exe
+        self.update_busy  = False
+        self.compact      = False    # window currently in compact mode
         # ── Dispatcher: keeps evaluate_js calls off the audio thread ──
         # The playback engines push events here; a worker thread sends
         # them to JS at its own pace. Coalesces backlog automatically:
@@ -68,7 +76,7 @@ class _State:
     def _sheet_callbacks(self):
         return {
             'started':  lambda: self._emit('playback_state', state='started',
-                                            kind='sheet'),
+                                            kind='sheet', index=self.selected),
             'finished': lambda: self._on_song_finished('sheet'),
             'stopped':  lambda: self._emit('playback_state', state='stopped',
                                             kind='sheet'),
@@ -82,7 +90,7 @@ class _State:
     def _midi_callbacks(self):
         return {
             'started':  lambda: self._emit('playback_state', state='started',
-                                            kind='midi'),
+                                            kind='midi', index=self.selected),
             'finished': lambda: self._on_song_finished('midi'),
             'stopped':  lambda: self._emit('playback_state', state='stopped',
                                             kind='midi'),
@@ -256,7 +264,7 @@ class _State:
             song['_duration_seconds'] = (
                 sched[-1]['time'] + sched[-1]['duration']
                 if sched else 0)
-            song['_midi_roll'] = self.roll_payload(sched)
+            song['_roll'] = self.roll_payload(sched)
         else:
             events = parse_sheet(song.get('sheet', ''),
                                   song.get('notation', False))
@@ -269,6 +277,15 @@ class _State:
             # parsed event, so highlight index i from the engine maps
             # 1:1 (raw-text splitting breaks with repeats : ... :x3).
             song['_strip_tokens'] = _events_to_strip_tokens(events)
+            cfg = {k: song.get(k, SHEET_DEFAULTS[k])
+                   for k in ('sustain', 'gap', 'swing', 'human')}
+            tl = sheet_timeline(events, int(song.get('bpm', 200)), cfg)
+            # The timeline honours gap/swing, so it's the better length
+            song['_duration_seconds'] = tl['duration']
+            song['_roll'] = self.roll_payload(
+                [{'time': n['t'], 'keys': n['keys'], 'duration': n['d']}
+                 for n in tl['notes']],
+                events_t=tl['events_t'])
         return song
 
     def build_midi_schedule(self, song):
@@ -288,52 +305,35 @@ class _State:
             print(f'[bridge] schedule build failed: {e}')
             return []
 
-    def roll_payload(self, schedule):
-        if not schedule:
-            return {'notes': [], 'duration': 0, 'keys': []}
-        seen = set()
-        keys_in_order = []
-        for ev in schedule:
-            for k in ev['keys']:
-                if k not in seen:
-                    seen.add(k); keys_in_order.append(k)
-        from core.midi import ROBLOX_PIANO_KEYS, MIDI_LOW
+    def roll_payload(self, schedule, events_t=None):
+        """Visualizer payload (Play screen). Flat note list with MIDI pitch
+        so the UI can place notes on a keyboard without its own key map.
+        Keys outside the 61-key Roblox range (sheet typos etc.) are
+        skipped — they still get pressed, they just aren't drawn.
+            notes:    [{'k': char, 'm': midi, 't': sec, 'd': sec}]  (by t)
+            lo / hi:  lowest / highest MIDI pitch used (0 if empty)
+            max_d:    longest note (for visible-window culling)
+            events_t: sheet only — predicted time per engine event index
+        """
         idx = {k: i for i, k in enumerate(ROBLOX_PIANO_KEYS)}
-        keys_in_order.sort(key=lambda k: idx.get(k, 999))
-        # Build rich key info: pitch label (C4, F#5...) + black/white flag
-        NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F',
-                       'F#', 'G', 'G#', 'A', 'A#', 'B']
-        BLACK_FLAGS = [False, True, False, True, False, False,
-                        True, False, True, False, True, False]
-        rich_keys = []
-        for k in keys_in_order:
-            i = idx.get(k)
-            if i is None:
-                rich_keys.append({'k': k, 'label': k.upper(),
-                                   'black': False, 'midi': 0})
-                continue
-            midi = MIDI_LOW + i
-            note_in_oct = midi % 12
-            octave = midi // 12 - 1
-            rich_keys.append({
-                'k': k,
-                'label': NOTE_NAMES[note_in_oct] + str(octave),
-                'black': BLACK_FLAGS[note_in_oct],
-                'midi': midi,
-            })
-        # Flat note list
         notes = []
-        for ev in schedule:
+        for ev in schedule or []:
             for k in ev['keys']:
-                notes.append({'k': k, 't': round(ev['time'], 4),
+                i = idx.get(k)
+                if i is None:
+                    continue
+                notes.append({'k': k, 'm': MIDI_LOW + i,
+                              't': round(ev['time'], 4),
                               'd': round(max(0.05, ev['duration']), 4)})
-        last = schedule[-1]
+        notes.sort(key=lambda n: n['t'])
+        end = max((n['t'] + n['d'] for n in notes), default=0.0)
         return {
             'notes': notes,
-            'duration': round(last['time'] + max(0.1, last['duration']) + 0.5,
-                              4),
-            'keys': keys_in_order,        # kept for back-compat
-            'rich_keys': rich_keys,       # new: full pitch info
+            'duration': round(end + 0.5, 4) if notes else 0,
+            'lo': min((n['m'] for n in notes), default=0),
+            'hi': max((n['m'] for n in notes), default=0),
+            'max_d': max((n['d'] for n in notes), default=0),
+            'events_t': events_t or [],
         }
 
     def do_countdown(self):
@@ -406,7 +406,6 @@ def _open_in_explorer(path):
 # ─────────────────────────────────────────────────────────────────────────────
 # To switch update sources, edit these constants:
 GITHUB_REPO   = 'RainBryan/PianoPlayer'
-WEBSITE_VERSION_URL = 'https://rainbryan.com/pianoplayer/version.json'
 UPDATE_TIMEOUT_SEC  = 4
 
 def _parse_version(v):
@@ -449,17 +448,22 @@ def _fetch_github_release():
         tag = data.get('tag_name') or data.get('name', '')
         if not tag:
             return None
-        # Find a .exe asset (Windows installer) if present
-        download_url = None
+        # Find a .exe asset (Windows build) if present
+        download_url, size, digest = None, 0, None
         for asset in data.get('assets', []) or []:
             name = (asset.get('name') or '').lower()
             if name.endswith('.exe'):
                 download_url = asset.get('browser_download_url')
+                size   = int(asset.get('size') or 0)
+                digest = asset.get('digest')      # 'sha256:<hex>' (newer API)
                 break
         return {
             'version': tag.lstrip('vV'),
             'html_url': data.get('html_url'),
             'download_url': download_url,
+            'asset_url': download_url,
+            'size': size,
+            'digest': digest,
         }
     except urllib.error.HTTPError as e:
         # 404 = no releases yet; not an error worth alarming about
@@ -470,41 +474,148 @@ def _fetch_github_release():
         print(f'[update] github failed: {e}')
         return None
 
-def _fetch_website_version():
-    """Fallback: pull version.json from rainbryan.com. Returns dict or None.
+# ─────────────────────────────────────────────────────────────────────────────
+#  Self-updater (Windows .exe only)
+# ─────────────────────────────────────────────────────────────────────────────
+# Flow: check_for_updates() remembers the trusted asset URL on the Python
+# side (JS never supplies a URL) → download_update() streams it next to
+# the running exe as <name>.update.part, verifies size / MZ header /
+# sha256 digest, renames to <name>.update.exe → install_update() renames
+# the RUNNING exe to <name>.old.exe (Windows allows renaming a running
+# image, not deleting it), moves the new one into place, relaunches it
+# with --wait-pid, and closes this window. app.py deletes *.old.exe on
+# the next start.
+UPDATE_HOSTS = {
+    'github.com', 'www.github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+}
+UPDATE_MIN_BYTES = 1_000_000
 
-    Expected JSON format (you publish this file yourself):
-        {
-          "version": "1.0.1",
-          "download_url": "https://rainbryan.com/downloads/PianoPlayer.exe",
-          "release_url":  "https://rainbryan.com/pianoplayer"
-        }
-    """
-    import json, urllib.request
+def _can_self_update():
+    """In-place updates only work for the frozen Windows exe."""
+    return sys.platform == 'win32' and bool(getattr(sys, 'frozen', False))
+
+def _update_host_ok(url):
+    from urllib.parse import urlparse
     try:
-        req = urllib.request.Request(WEBSITE_VERSION_URL, headers={
-            'User-Agent': 'PianoPlayer-UpdateCheck/1.0',
-        })
-        with urllib.request.urlopen(req, timeout=UPDATE_TIMEOUT_SEC) as resp:
-            if resp.status != 200:
-                return None
-            data = json.loads(resp.read().decode('utf-8'))
-        if not data.get('version'):
-            return None
-        return {
-            'version':      str(data['version']).lstrip('vV'),
-            'download_url': data.get('download_url'),
-            'release_url':  data.get('release_url'),
-        }
-    except Exception as e:
-        print(f'[update] website failed: {e}')
-        return None
+        p = urlparse(str(url))
+    except Exception:
+        return False
+    return p.scheme == 'https' and (p.hostname or '').lower() in UPDATE_HOSTS
 
+def _update_paths():
+    exe = Path(sys.executable).resolve()
+    return {
+        'exe':  exe,
+        'part': exe.with_name(exe.stem + '.update.part'),
+        'new':  exe.with_name(exe.stem + '.update' + exe.suffix),
+        'old':  exe.with_name(exe.stem + '.old' + exe.suffix),
+    }
+
+def _download_update_worker(info):
+    import hashlib, os, time, urllib.request
+    paths = _update_paths()
+    part = paths['part']
+    emit = state._emit
+    try:
+        url = info['asset_url']
+        req = urllib.request.Request(url, headers={
+            'User-Agent': 'PianoPlayer-Updater/1.0',
+            'Accept': 'application/octet-stream',
+        })
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            if not _update_host_ok(resp.geturl()):
+                raise RuntimeError('download redirected to an untrusted host')
+            total = int(resp.headers.get('Content-Length') or 0) \
+                or int(info.get('size') or 0)
+            h = hashlib.sha256()
+            got, last = 0, 0.0
+            emit('update_progress', state='downloading', received=0,
+                 total=total)
+            with open(part, 'wb') as f:
+                while True:
+                    chunk = resp.read(64 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    h.update(chunk)
+                    got += len(chunk)
+                    now = time.monotonic()
+                    if now - last >= 0.12:
+                        last = now
+                        emit('update_progress', state='downloading',
+                             received=got, total=total)
+        # ── verify ──
+        if got < UPDATE_MIN_BYTES:
+            raise RuntimeError('downloaded file is too small')
+        if info.get('size') and got != int(info['size']):
+            raise RuntimeError('download size mismatch')
+        with open(part, 'rb') as f:
+            if f.read(2) != b'MZ':
+                raise RuntimeError('downloaded file is not a Windows program')
+        digest = str(info.get('digest') or '')
+        if digest.lower().startswith('sha256:'):
+            if h.hexdigest().lower() != digest.split(':', 1)[1].strip().lower():
+                raise RuntimeError('checksum mismatch — download corrupted')
+        os.replace(part, paths['new'])
+        state.update_file = paths['new']
+        emit('update_progress', state='ready', received=got, total=got,
+             version=info.get('version'))
+    except Exception as e:
+        print(f'[update] download failed: {e}')
+        try:
+            part.unlink(missing_ok=True)
+        except Exception:
+            pass
+        emit('update_progress', state='error', error=str(e))
+    finally:
+        state.update_busy = False
+
+def _swap_and_relaunch(new_exe):
+    """Put `new_exe` where the running exe is and start it. Raises on
+    failure, leaving the original exe in place."""
+    import os, subprocess, uuid
+    paths = _update_paths()
+    exe, old = paths['exe'], paths['old']
+    try:
+        old.unlink(missing_ok=True)
+    except OSError:
+        # a previous .old is still locked — park this one under a new name
+        old = exe.with_name(f'{exe.stem}.old-{uuid.uuid4().hex[:6]}'
+                            f'{exe.suffix}')
+    exe.rename(old)
+    try:
+        os.replace(new_exe, exe)
+    except Exception:
+        old.rename(exe)
+        raise
+    # A onefile PyInstaller app launching another onefile app must tell
+    # the child to set up its OWN environment, or it would try to reuse
+    # (and then lose) this process's temp extraction dir.
+    env = os.environ.copy()
+    env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    for k in list(env):
+        if k.startswith('_PYI_') or k == '_MEIPASS2':
+            env.pop(k, None)
+    DETACHED_PROCESS, NEW_GROUP = 0x00000008, 0x00000200
+    subprocess.Popen([str(exe), '--wait-pid', str(os.getpid())],
+                     cwd=str(exe.parent), env=env, close_fds=True,
+                     creationflags=DETACHED_PROCESS | NEW_GROUP)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  API  (the class pywebview binds — ONLY methods)
 # ─────────────────────────────────────────────────────────────────────────────
+FULL_MIN    = (820, 540)
+COMPACT_MIN = (260, 360)
+COMPACT_SIZE = (300, 520)
+
+def _clamp_size(w, h):
+    mw, mh = COMPACT_MIN if state.compact else FULL_MIN
+    return max(mw, int(w)), max(mh, int(h))
+
+
 class Api:
     """JS-callable methods — kept lean for reliable pywebview binding."""
 
@@ -515,13 +626,16 @@ class Api:
     def app_info(self):
         return {
             'name':    'Piano Player',
-            'version': '1.1.0',
+            'version': APP_VERSION,
             'author':  'RainBryan',
             'roblox':  '@RainBryan192',
             'data_dir': str(DATA_DIR),
             'midi_dir': str(MIDI_DIR),
             'platform': sys.platform,
             'key_available': KEY_AVAILABLE,
+            'piano_keys': list(ROBLOX_PIANO_KEYS),
+            'piano_low':  MIDI_LOW,
+            'can_self_update': _can_self_update(),
         }
 
     # ── window controls ──
@@ -567,9 +681,7 @@ class Api:
         """Resize the window to (w, h) pixels."""
         if state.window:
             try:
-                # respect min-size
-                w = max(960, int(w))
-                h = max(640, int(h))
+                w, h = _clamp_size(w, h)
                 state.window.resize(w, h)
                 return True
             except Exception as e:
@@ -581,14 +693,73 @@ class Api:
         Used for top/left edges where resizing also moves the window."""
         if state.window:
             try:
-                w = max(960, int(w))
-                h = max(640, int(h))
+                w, h = _clamp_size(w, h)
                 state.window.resize(w, h)
                 state.window.move(int(x), int(y))
                 return True
             except Exception as e:
                 print(f'[bridge] move_resize: {e}')
         return False
+
+    def set_always_on_top(self, on):
+        """Pin the window above other windows (persisted)."""
+        on = bool(on)
+        state.settings['always_on_top'] = on
+        save_settings(state.settings)
+        if state.window:
+            try:
+                state.window.on_top = on
+            except Exception as e:
+                print(f'[bridge] on_top: {e}')
+        return on
+
+    def set_compact(self, on):
+        """Switch between full mode and compact mode (small player pinned
+        over the game). Each mode's [x, y, w, h] is remembered; compact
+        always pins the window on top without touching the user's
+        `always_on_top` preference, which expand restores."""
+        on = bool(on)
+        win = state.window
+        s = state.settings
+        if win is None:
+            state.compact = on
+            return {'compact': on, 'on_top': on or bool(s.get('always_on_top'))}
+        try:
+            cur = [int(win.x), int(win.y), int(win.width), int(win.height)]
+        except Exception:
+            cur = None
+        if on == state.compact:
+            pass
+        elif on:
+            if cur: s['full_rect'] = cur
+            rect = s.get('compact_rect')
+            if not (isinstance(rect, list) and len(rect) == 4):
+                x, y, w, h = cur or [100, 100, 1180, 780]
+                rect = [x + w - COMPACT_SIZE[0], y, *COMPACT_SIZE]
+            state.compact = True
+            self._apply_rect(rect)
+        else:
+            if cur: s['compact_rect'] = cur
+            rect = s.get('full_rect')
+            state.compact = False
+            if isinstance(rect, list) and len(rect) == 4:
+                self._apply_rect(rect)
+        on_top = True if on else bool(s.get('always_on_top'))
+        try:
+            win.on_top = on_top
+        except Exception as e:
+            print(f'[bridge] on_top: {e}')
+        save_settings(s)
+        return {'compact': on, 'on_top': on_top}
+
+    def _apply_rect(self, rect):
+        x, y, w, h = (int(v) for v in rect)
+        w, h = _clamp_size(w, h)
+        try:
+            state.window.resize(w, h)
+            state.window.move(x, y)
+        except Exception as e:
+            print(f'[bridge] apply_rect: {e}')
 
     # ── songs ──
     def list_songs(self):
@@ -945,13 +1116,12 @@ class Api:
         """Check if a newer release is available.
 
         Strategy:
-            1. Hit GitHub Releases API (the source of truth for new builds).
-            2. Fall back to rainbryan.com/pianoplayer/version.json.
+            Hit the GitHub Releases API (the only update source).
 
         Returns a dict:
             {
               'ok': bool,
-              'source': 'github' | 'website' | None,
+              'source': 'github' | None,
               'current': '1.0.1',
               'latest':  '1.0.2'  | None,
               'up_to_date': bool,
@@ -960,7 +1130,7 @@ class Api:
               'error': str | None,
             }
         """
-        current = '1.0.1'
+        current = APP_VERSION
         try:
             current = self.app_info()['version']
         except Exception:
@@ -971,8 +1141,20 @@ class Api:
             'current': current, 'latest': None,
             'up_to_date': True,
             'download_url': None, 'release_url': None,
+            'can_self_update': False,
             'error': None,
         }
+
+        def remember(src):
+            # The trusted download target lives Python-side only.
+            asset = src.get('asset_url')
+            ok = bool(asset) and _update_host_ok(asset) \
+                and not result['up_to_date']
+            if not ok or (state.update_info or {}).get('asset_url') != asset:
+                state.update_file = None        # stale download
+            state.update_info = dict(src, version=result['latest']) \
+                if ok else None
+            result['can_self_update'] = ok and _can_self_update()
 
         # Try GitHub first
         gh = _fetch_github_release()
@@ -983,24 +1165,61 @@ class Api:
             result['download_url'] = gh.get('download_url') or gh.get('html_url')
             result['up_to_date'] = _version_at_least(current, gh['version'])
             result['ok'] = True
+            remember(gh)
             return result
 
-        # Fall back to website
-        web = _fetch_website_version()
-        if web:
-            result['source']  = 'website'
-            result['latest']  = web['version']
-            result['download_url'] = web.get('download_url') \
-                or 'https://rainbryan.com'
-            result['release_url']  = web.get('release_url') \
-                or 'https://rainbryan.com'
-            result['up_to_date'] = _version_at_least(current, web['version'])
-            result['ok'] = True
-            return result
-
-        # Both failed
-        result['error'] = 'Could not reach update servers'
+        result['error'] = 'Could not reach GitHub'
         return result
+
+    def download_update(self):
+        """Start downloading the update found by the last check. Progress
+        arrives as `piano:update_progress` events (downloading → ready |
+        error). Uses ONLY the URL remembered Python-side."""
+        if not _can_self_update():
+            return {'error': 'In-app updates only work in the Windows app. '
+                             'Download the new version manually.'}
+        info = state.update_info
+        if not info:
+            return {'error': 'No update available — check again first.'}
+        if state.update_file and Path(state.update_file).exists():
+            state._emit('update_progress', state='ready',
+                        version=info.get('version'))
+            return {'ok': True, 'cached': True}
+        if state.update_busy:
+            return {'ok': True, 'busy': True}
+        state.update_busy = True
+        threading.Thread(target=_download_update_worker, args=(info,),
+                         daemon=True).start()
+        return {'ok': True}
+
+    def install_update(self):
+        """Swap in the downloaded exe, relaunch it, close this window."""
+        f = state.update_file
+        if not (_can_self_update() and f and Path(f).exists()):
+            return {'error': "The update isn't downloaded yet."}
+        # Stop playback cleanly so no key is left held down
+        state._cancel_play = True
+        state.autoplay = False
+        for eng in (state.sheet_eng, state.midi_eng):
+            if eng.is_playing:
+                eng.stop(wait=True, timeout=1.0)
+        try:
+            _swap_and_relaunch(Path(f))
+        except Exception as e:
+            print(f'[update] install failed: {e}')
+            return {'error': f'Could not install the update: {e}'}
+        state.update_file = None
+
+        def close_soon():
+            import time
+            time.sleep(0.4)          # let this call return to JS first
+            if state.window:
+                try:
+                    state.window.destroy()
+                except Exception as e:
+                    print(f'[update] close: {e}')
+        threading.Thread(target=close_soon, daemon=True).start()
+        return {'ok': True}
 
 
 api = Api()

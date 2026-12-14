@@ -40,6 +40,16 @@ APP_DEFAULTS = {
     'preset': 'default',        # 'default' | 'emerald' | 'ocean' | …
     'accent': None,             # custom hex like '#ff5a67' or null
     'autoplay_gap': 2,          # seconds between songs in autoplay
+    'always_on_top': False,     # keep the window above other windows
+    # Play-screen visualizer
+    'viz_layout': 'waterfall',  # 'waterfall' (notes fall) | 'roll' (FL-style)
+    'viz_keys':   'both',       # 'piano' | 'glow' | 'both'
+    'key_labels': True,         # show Roblox key chars on the keyboard
+    'reduce_motion': False,     # tone down UI animations + particles
+    # Compact mode (small pinned player over the game)
+    'compact_while_playing': True,  # shrink + pin when focus leaves mid-song
+    'full_rect':    None,       # [x, y, w, h] of full mode, saved on compact
+    'compact_rect': None,       # [x, y, w, h] of compact mode, saved on expand
 }
 
 

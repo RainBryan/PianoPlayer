@@ -1,6 +1,7 @@
 """PianoPlayer core — playback engine, parser, MIDI, storage."""
 from .parser  import parse_sheet, playable_notes, event_label, \
-                     estimate_duration, format_time, sheet_stats
+                     estimate_duration, format_time, sheet_stats, \
+                     sheet_timeline
 from .midi    import (ROBLOX_PIANO_KEYS, MIDI_LOW, MIDI_HIGH,
                       midi_to_key, midi_suggest_transpose,
                       midi_load, midi_tick_to_seconds,

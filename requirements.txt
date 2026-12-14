@@ -1,7 +1,7 @@
 pywebview>=4.4
 pynput>=1.7
 mido>=1.3
-pyinstaller>=6.0
+pyinstaller>=6.10   # 6.10+ honours PYINSTALLER_RESET_ENVIRONMENT (self-update relaunch)
 
 # macOS only — pywebview's Cocoa backend needs pyobjc.
 # pip resolves these automatically on a Mac; skipped on Windows.
