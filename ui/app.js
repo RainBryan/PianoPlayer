@@ -177,7 +177,7 @@ function cacheDom() {
     'path-data', 'path-midi', 'btn-open-data', 'btn-open-midi',
     'hk-play', 'hk-pause', 'hk-stop',
     'hk-play-btn', 'hk-pause-btn', 'hk-stop-btn', 'hk-error',
-    'about-card', 'about-version',
+    'about-card', 'about-version', 'install-hint', 'btn-get-installer',
     'update-status', 'update-dot', 'update-text',
     'update-progress', 'update-progress-fill', 'update-progress-text',
     'update-actions', 'btn-update-install', 'btn-update-download',
@@ -279,7 +279,8 @@ async function boot() {
   el['gap-val'].textContent = (state.settings.autoplay_gap ?? 2) + 's';
   el['path-data'].textContent = state.appInfo.data_dir;
   el['path-midi'].textContent = state.appInfo.midi_dir;
-  el['about-version'].textContent = 'v' + state.appInfo.version;
+  el['about-version'].textContent = 'v' + state.appInfo.version
+    + ({ installed: ' · installed', portable: ' · portable' }[state.appInfo.install_mode] || '');
   el['brand-version'].textContent = 'v' + state.appInfo.version;
 
   setupListeners();
@@ -1717,6 +1718,10 @@ function setupListeners() {
   // Updates
   el['btn-update-check'].addEventListener('click', () => checkForUpdates());
   el['btn-update-install'].addEventListener('click', updateAndRestart);
+  el['btn-get-installer'].addEventListener('click', () => {
+    const url = el['btn-get-installer'].dataset.url;
+    if (url) callApi('open_url', url);
+  });
   el['btn-update-download'].addEventListener('click', () => {
     const url = el['btn-update-download'].dataset.url;
     if (url) callApi('open_url', url);
@@ -2268,6 +2273,10 @@ async function checkForUpdates(silent = false) {
 
   const { current, latest, up_to_date, download_url, release_url } = result;
   el['btn-update-check'].textContent = 'Check Again';
+  // Portable exe users get pointed at the installer (Python picked the URL)
+  const showHint = result.install_mode === 'portable' && !!result.installer_url;
+  el['install-hint'].style.display = showHint ? '' : 'none';
+  el['btn-get-installer'].dataset.url = showHint ? result.installer_url : '';
 
   if (up_to_date) {
     el['update-dot'].className = 'update-dot uptodate';

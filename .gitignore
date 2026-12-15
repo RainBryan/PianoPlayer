@@ -11,6 +11,7 @@ env/
 # PyInstaller build artifacts
 build/__pycache__/
 build/PianoPlayer/
+build/PianoPlayer-app/
 dist/
 *.spec.bak
 

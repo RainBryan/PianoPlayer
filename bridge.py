@@ -34,7 +34,7 @@ from core import (
     ROBLOX_PIANO_KEYS, MIDI_LOW,
 )
 
-APP_VERSION = '2.0.0'
+APP_VERSION = '2.1.0'
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -432,6 +432,33 @@ def _version_at_least(current, latest):
     """True if current >= latest (i.e. user IS up to date)."""
     return _parse_version(current) >= _parse_version(latest)
 
+SETUP_ASSET    = 'pianoplayer-setup'     # PianoPlayer-Setup.exe (installer)
+PORTABLE_ASSET = 'pianoplayer.exe'       # single-file portable exe
+
+def _install_mode(exe=None):
+    """'installed' = put there by PianoPlayer-Setup.exe (Inno Setup leaves
+    unins000.exe next to the app), 'portable' = the single-file exe,
+    'source' = running `python app.py`."""
+    if sys.platform != 'win32' or not getattr(sys, 'frozen', False):
+        return 'source'
+    exe = Path(exe or sys.executable).resolve()
+    return 'installed' if (exe.parent / 'unins000.exe').exists() \
+        else 'portable'
+
+def _pick_asset(assets, mode):
+    """Choose the release asset for this install mode. Installed copies
+    update through the installer; portable copies swap the single exe.
+    v2.0.0 took the FIRST .exe, so releases upload PianoPlayer.exe first."""
+    for a in assets or []:
+        name = (a.get('name') or '').lower()
+        if not name.endswith('.exe'):
+            continue
+        if mode == 'installed' and name.startswith(SETUP_ASSET):
+            return a
+        if mode != 'installed' and name == PORTABLE_ASSET:
+            return a
+    return None
+
 def _fetch_github_release():
     """Hit api.github.com for the latest release. Returns dict or None."""
     import json, urllib.request, urllib.error
@@ -448,15 +475,13 @@ def _fetch_github_release():
         tag = data.get('tag_name') or data.get('name', '')
         if not tag:
             return None
-        # Find a .exe asset (Windows build) if present
-        download_url, size, digest = None, 0, None
-        for asset in data.get('assets', []) or []:
-            name = (asset.get('name') or '').lower()
-            if name.endswith('.exe'):
-                download_url = asset.get('browser_download_url')
-                size   = int(asset.get('size') or 0)
-                digest = asset.get('digest')      # 'sha256:<hex>' (newer API)
-                break
+        # The asset that matches HOW this copy was installed
+        assets = data.get('assets', []) or []
+        mine = _pick_asset(assets, _install_mode()) or {}
+        setup = _pick_asset(assets, 'installed') or {}
+        download_url = mine.get('browser_download_url')
+        size   = int(mine.get('size') or 0)
+        digest = mine.get('digest')               # 'sha256:<hex>'
         return {
             'version': tag.lstrip('vV'),
             'html_url': data.get('html_url'),
@@ -464,6 +489,7 @@ def _fetch_github_release():
             'asset_url': download_url,
             'size': size,
             'digest': digest,
+            'installer_url': setup.get('browser_download_url'),
         }
     except urllib.error.HTTPError as e:
         # 404 = no releases yet; not an error worth alarming about
@@ -485,6 +511,12 @@ def _fetch_github_release():
 # image, not deleting it), moves the new one into place, relaunches it
 # with --wait-pid, and closes this window. app.py deletes *.old.exe on
 # the next start.
+#
+# INSTALLED copies (PianoPlayer-Setup.exe → %LOCALAPPDATA%\Programs\Piano
+# Player, detected by unins000.exe) instead download PianoPlayer-Setup.exe
+# to %TEMP%\PianoPlayer-update, verify it the same way, and run it with
+# /VERYSILENT /RELAUNCH=1 /WAITPID=<pid>; the installer waits for this
+# process to exit, replaces the app folder and reopens the app.
 UPDATE_HOSTS = {
     'github.com', 'www.github.com',
     'objects.githubusercontent.com',
@@ -506,6 +538,18 @@ def _update_host_ok(url):
 
 def _update_paths():
     exe = Path(sys.executable).resolve()
+    if _install_mode() == 'installed':
+        # The installer replaces the whole app folder, so it is downloaded
+        # to temp and run from there.
+        import tempfile
+        d = Path(tempfile.gettempdir()) / 'PianoPlayer-update'
+        d.mkdir(parents=True, exist_ok=True)
+        return {
+            'exe':  exe,
+            'part': d / 'PianoPlayer-Setup.part',
+            'new':  d / 'PianoPlayer-Setup.exe',
+            'old':  None,
+        }
     return {
         'exe':  exe,
         'part': exe.with_name(exe.stem + '.update.part'),
@@ -572,6 +616,30 @@ def _download_update_worker(info):
     finally:
         state.update_busy = False
 
+def _clean_child_env():
+    """Env for a program we start: a PyInstaller app must not hand its own
+    bootloader state to the next PianoPlayer.exe."""
+    import os
+    env = os.environ.copy()
+    env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    for k in list(env):
+        if k.startswith('_PYI_') or k == '_MEIPASS2':
+            env.pop(k, None)
+    return env
+
+def _launch_installer(setup):
+    """Run the downloaded installer silently. It waits for this process to
+    exit (/WAITPID), replaces the app folder, then reopens the app
+    (/RELAUNCH=1) — see build/installer.iss."""
+    import os, subprocess
+    DETACHED_PROCESS, NEW_GROUP = 0x00000008, 0x00000200
+    subprocess.Popen([str(setup), '/VERYSILENT', '/SUPPRESSMSGBOXES',
+                      '/NORESTART', '/CLOSEAPPLICATIONS', '/RELAUNCH=1',
+                      f'/WAITPID={os.getpid()}'],
+                     cwd=str(Path(setup).parent), env=_clean_child_env(),
+                     close_fds=True,
+                     creationflags=DETACHED_PROCESS | NEW_GROUP)
+
 def _swap_and_relaunch(new_exe):
     """Put `new_exe` where the running exe is and start it. Raises on
     failure, leaving the original exe in place."""
@@ -593,11 +661,7 @@ def _swap_and_relaunch(new_exe):
     # A onefile PyInstaller app launching another onefile app must tell
     # the child to set up its OWN environment, or it would try to reuse
     # (and then lose) this process's temp extraction dir.
-    env = os.environ.copy()
-    env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
-    for k in list(env):
-        if k.startswith('_PYI_') or k == '_MEIPASS2':
-            env.pop(k, None)
+    env = _clean_child_env()
     DETACHED_PROCESS, NEW_GROUP = 0x00000008, 0x00000200
     subprocess.Popen([str(exe), '--wait-pid', str(os.getpid())],
                      cwd=str(exe.parent), env=env, close_fds=True,
@@ -636,6 +700,7 @@ class Api:
             'piano_keys': list(ROBLOX_PIANO_KEYS),
             'piano_low':  MIDI_LOW,
             'can_self_update': _can_self_update(),
+            'install_mode': _install_mode(),
         }
 
     # ── window controls ──
@@ -1142,6 +1207,8 @@ class Api:
             'up_to_date': True,
             'download_url': None, 'release_url': None,
             'can_self_update': False,
+            'install_mode': _install_mode(),
+            'installer_url': None,
             'error': None,
         }
 
@@ -1164,6 +1231,7 @@ class Api:
             result['release_url'] = gh.get('html_url')
             result['download_url'] = gh.get('download_url') or gh.get('html_url')
             result['up_to_date'] = _version_at_least(current, gh['version'])
+            result['installer_url'] = gh.get('installer_url')
             result['ok'] = True
             remember(gh)
             return result
@@ -1204,7 +1272,10 @@ class Api:
             if eng.is_playing:
                 eng.stop(wait=True, timeout=1.0)
         try:
-            _swap_and_relaunch(Path(f))
+            if _install_mode() == 'installed':
+                _launch_installer(Path(f))
+            else:
+                _swap_and_relaunch(Path(f))
         except Exception as e:
             print(f'[update] install failed: {e}')
             return {'error': f'Could not install the update: {e}'}

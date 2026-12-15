@@ -14,9 +14,9 @@
 [![License](https://img.shields.io/github/license/RainBryan/PianoPlayer?color=3fbf7f)](LICENSE)
 
 Pick a song, press play, click into Roblox, and Piano Player presses the keys for you, in time.<br>
-No installer, no account, no tracking.
+A real Windows app with a one-click installer and automatic updates.<br>No account, no admin rights, no tracking.
 
-[![Download for Windows](https://img.shields.io/badge/Download-for%20Windows-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/RainBryan/PianoPlayer/releases/latest)
+[![Download for Windows](https://img.shields.io/badge/Download-for%20Windows-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/RainBryan/PianoPlayer/releases/latest/download/PianoPlayer-Setup.exe)
 
 [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [How to use](#how-to-use) · [Find songs](#where-to-find-songs) · [Questions](#questions) · [What's new](CHANGELOG.md) · [Privacy](#privacy)
 
@@ -39,7 +39,8 @@ No installer, no account, no tracking.
 - **Library:** search, filter by Sheet or MIDI, and favorite the songs you play most
 - **Make it yours:** System, Dark or Light theme, blue, green, red, pink or any custom accent color, and a Reduce motion switch
 - **Always on top:** pin the window above Roblox with one click
-- **One-click updates:** when a new version is out, press **Update & Restart** and it installs itself
+- **Real installer:** Start menu and desktop shortcuts, an uninstaller in Windows Settings, and no admin rights needed
+- **One-click updates:** when a new version is out, press **Update & Restart** and it installs itself and reopens
 - **Private:** no accounts, no ads, no tracking. Your songs stay on your PC
 
 ## Screenshots
@@ -59,21 +60,25 @@ Writing a sheet, and lining up a queue (light theme):
 
 ## Install
 
-1. Download **`PianoPlayer.exe`** from the [latest release](../../releases/latest).
-2. Put it somewhere you'll keep it, like your Desktop or a folder in Documents.
-3. Double-click it. There's no installer and nothing else to set up.
+1. Download **[`PianoPlayer-Setup.exe`](https://github.com/RainBryan/PianoPlayer/releases/latest/download/PianoPlayer-Setup.exe)** from the [latest release](../../releases/latest).
+2. Run it, choose whether you want a desktop shortcut, and press **Install**. No admin rights needed.
+3. Piano Player opens when it's done. Next time, open it from the Start menu or the desktop shortcut.
 
-Windows may show "Windows protected your PC" because the app isn't code-signed. Select **More info**, then **Run anyway**.
+Windows may show "Windows protected your PC" because the installer isn't code-signed. Select **More info**, then **Run anyway**.
 
-Needs Windows 10 or 11. To uninstall, delete `PianoPlayer.exe`, and the `PianoPlayer` folder in your user folder if you also want your songs gone.
+Needs Windows 10 or 11 (64-bit). Piano Player installs into your user folder (`%LOCALAPPDATA%\Programs\Piano Player`), so it never asks for admin.
+
+**To uninstall,** go to Windows Settings → Apps → Installed apps → Piano Player → Uninstall. It asks whether to also delete your songs and settings; choose No to keep them.
+
+**Rather not install anything?** Download the portable **`PianoPlayer.exe`** from the same release instead, put it anywhere and double-click it. It updates itself too.
 
 ### Updating
 
-Piano Player checks GitHub for a new version each time it opens. When there is one, an **Update** button shows in the title bar: click it, then **Update & Restart**. It downloads the new version, checks it, and reopens itself. It never downloads anything until you click.
+Piano Player checks GitHub for a new version each time it opens. When there is one, an **Update** button shows in the title bar: click it, then **Update & Restart**. It downloads the update, checks its fingerprint against GitHub, installs it in the background and reopens. It never downloads anything until you click.
 
-If Piano Player is in a folder Windows won't let it write to (like Program Files), you get a **Download Manually** button instead.
+If you use the portable exe from a folder Windows won't let it write to (like Program Files), you get a **Download Manually** button instead.
 
-> **Coming from v1?** v1 tells you when v2 is out, but you need to download v2 from the [latest release](../../releases/latest) yourself this one time. Your songs and settings carry over. From v2 on, updates are one click.
+> **Coming from an older version?** Your songs and settings carry over. If you're on v2.0.0, **Update & Restart** updates your portable exe; to switch to the installed app, run `PianoPlayer-Setup.exe` once (Settings → Updates & About has a link). On v1, download the installer yourself this one time.
 
 See [what's new](CHANGELOG.md) in each version.
 
@@ -179,9 +184,9 @@ Copy any sheet straight into Piano Player with **New Song**, or download a MIDI 
 
 **The compact player keeps popping up.** Turn off **Compact player while playing** in **Settings → Window & Playback**. The ⤡ button still works whenever you want it.
 
-**My antivirus flags `PianoPlayer.exe`.** That's a false positive that's common for unsigned apps packaged with PyInstaller. The full source is in this repo, and you can [build the .exe yourself](#building-from-source).
+**My antivirus flags Piano Player.** That's a false positive that's common for unsigned apps packaged with PyInstaller. The installed version gets flagged less often than the portable exe. The full source is in this repo, and you can [build the .exe yourself](#building-from-source).
 
-**Where are my songs saved?** In the `PianoPlayer` folder in your user folder (`C:\Users\<you>\PianoPlayer`): `songs.json`, `settings.json`, and a `midi` folder for imported files. **Settings → Storage** opens it. Copy that folder to back up your songs or move them to another PC.
+**Where are my songs saved?** In the `PianoPlayer` folder in your user folder (`C:\Users\<you>\PianoPlayer`), whichever version you use: `songs.json`, `settings.json`, and a `midi` folder for imported files. **Settings → Storage** opens it. Copy that folder to back up your songs or move them to another PC.
 
 **Is this against Roblox's rules?** Piano Player only sends normal key presses, the same keys you'd press yourself. It doesn't read game memory, change the Roblox client, or automate anything else in the game. It's like using a macro keyboard. **Use it at your own discretion.**
 
@@ -195,14 +200,14 @@ Piano Player runs on your PC. It has no accounts, ads, analytics or tracking. Th
 
 ## Building from source
 
-Requirements: Windows 10 or 11 and Python 3.10+.
+Requirements: Windows 10 or 11, Python 3.10+, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the installer (`winget install JRSoftware.InnoSetup`).
 
 ```powershell
 git clone https://github.com/RainBryan/PianoPlayer.git
 cd PianoPlayer
 pip install -r requirements.txt
 python app.py              # run the app
-build\build.bat            # build dist\PianoPlayer.exe (a single file)
+build\build.bat            # build dist\PianoPlayer-Setup.exe and the portable dist\PianoPlayer.exe
 ```
 
 The interface is plain HTML, CSS and JavaScript in `ui/`, with no build step. The Python side is in `bridge.py` and `core/`.

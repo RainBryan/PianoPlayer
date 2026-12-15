@@ -705,6 +705,10 @@ kbd { display: inline-block; min-width: 30px; padding: 2px 7px; border-radius: 6
 .update-progress-text { font-size: 12px; color: var(--text-2); width: 36px;
   text-align: right; font-variant-numeric: tabular-nums; }
 .update-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.install-hint { display: flex; align-items: center; gap: 12px; margin-top: 12px;
+  padding: 10px 12px; border-radius: var(--radius); background: var(--accent-sub);
+  color: var(--text-2); font-size: 12.5px; line-height: 1.45; }
+.install-hint .btn { flex-shrink: 0; }
 .about-head { display: flex; align-items: center; gap: 12px; }
 .about-logo { width: 44px; height: 44px; border-radius: 11px; object-fit: cover; }
 .about-name { font-weight: 650; color: var(--text-0); font-size: 15px; }
