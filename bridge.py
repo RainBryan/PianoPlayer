@@ -432,11 +432,13 @@ def _version_at_least(current, latest):
     """True if current >= latest (i.e. user IS up to date)."""
     return _parse_version(current) >= _parse_version(latest)
 
-SETUP_ASSET    = 'pianoplayer-setup'     # PianoPlayer-Setup.exe (installer)
+# Installer asset: PianoPlayerSetup.exe. It must sort AFTER PianoPlayer.exe
+# ('PianoPlayer-Setup' would sort first): GitHub lists assets by name and
+# v2.0.0 clients download the FIRST .exe.
 PORTABLE_ASSET = 'pianoplayer.exe'       # single-file portable exe
 
 def _install_mode(exe=None):
-    """'installed' = put there by PianoPlayer-Setup.exe (Inno Setup leaves
+    """'installed' = put there by PianoPlayerSetup.exe (Inno Setup leaves
     unins000.exe next to the app), 'portable' = the single-file exe,
     'source' = running `python app.py`."""
     if sys.platform != 'win32' or not getattr(sys, 'frozen', False):
@@ -447,13 +449,13 @@ def _install_mode(exe=None):
 
 def _pick_asset(assets, mode):
     """Choose the release asset for this install mode. Installed copies
-    update through the installer; portable copies swap the single exe.
-    v2.0.0 took the FIRST .exe, so releases upload PianoPlayer.exe first."""
+    update through the installer; portable copies swap the single exe."""
     for a in assets or []:
         name = (a.get('name') or '').lower()
         if not name.endswith('.exe'):
             continue
-        if mode == 'installed' and name.startswith(SETUP_ASSET):
+        if mode == 'installed' and name.startswith('pianoplayer') \
+                and 'setup' in name:
             return a
         if mode != 'installed' and name == PORTABLE_ASSET:
             return a
@@ -512,8 +514,8 @@ def _fetch_github_release():
 # with --wait-pid, and closes this window. app.py deletes *.old.exe on
 # the next start.
 #
-# INSTALLED copies (PianoPlayer-Setup.exe → %LOCALAPPDATA%\Programs\Piano
-# Player, detected by unins000.exe) instead download PianoPlayer-Setup.exe
+# INSTALLED copies (PianoPlayerSetup.exe → %LOCALAPPDATA%\Programs\Piano
+# Player, detected by unins000.exe) instead download PianoPlayerSetup.exe
 # to %TEMP%\PianoPlayer-update, verify it the same way, and run it with
 # /VERYSILENT /RELAUNCH=1 /WAITPID=<pid>; the installer waits for this
 # process to exit, replaces the app folder and reopens the app.

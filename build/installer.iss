@@ -1,12 +1,12 @@
 ; PianoPlayer / build / installer.iss
 ;
-; Inno Setup 6 script for PianoPlayer-Setup.exe.
+; Inno Setup 6 script for PianoPlayerSetup.exe.
 ; Built by build\build.bat after PyInstaller makes dist\PianoPlayer-app\:
-;     ISCC /DAppVersion=2.1.0 build\installer.iss   ->  dist\PianoPlayer-Setup.exe
+;     ISCC /DAppVersion=2.1.0 build\installer.iss   ->  dist\PianoPlayerSetup.exe
 ;
 ; Per-user install (no admin, no UAC) into %LOCALAPPDATA%\Programs\Piano Player,
 ; so the in-app updater can run this installer silently:
-;     PianoPlayer-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+;     PianoPlayerSetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ;                           /CLOSEAPPLICATIONS /RELAUNCH=1 /WAITPID=<app pid>
 ; /WAITPID  waits (max 20s) for the running app to exit before copying files.
 ; /RELAUNCH reopens the app after a silent install.
@@ -43,7 +43,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\dist
-OutputBaseFilename=PianoPlayer-Setup
+OutputBaseFilename=PianoPlayerSetup
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}

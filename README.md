@@ -16,7 +16,7 @@
 Pick a song, press play, click into Roblox, and Piano Player presses the keys for you, in time.<br>
 A real Windows app with a one-click installer and automatic updates.<br>No account, no admin rights, no tracking.
 
-[![Download for Windows](https://img.shields.io/badge/Download-for%20Windows-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/RainBryan/PianoPlayer/releases/latest/download/PianoPlayer-Setup.exe)
+[![Download for Windows](https://img.shields.io/badge/Download-for%20Windows-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/RainBryan/PianoPlayer/releases/latest/download/PianoPlayerSetup.exe)
 
 [Features](#features) · [Screenshots](#screenshots) · [Install](#install) · [How to use](#how-to-use) · [Find songs](#where-to-find-songs) · [Questions](#questions) · [What's new](CHANGELOG.md) · [Privacy](#privacy)
 
@@ -60,7 +60,7 @@ Writing a sheet, and lining up a queue (light theme):
 
 ## Install
 
-1. Download **[`PianoPlayer-Setup.exe`](https://github.com/RainBryan/PianoPlayer/releases/latest/download/PianoPlayer-Setup.exe)** from the [latest release](../../releases/latest).
+1. Download **[`PianoPlayerSetup.exe`](https://github.com/RainBryan/PianoPlayer/releases/latest/download/PianoPlayerSetup.exe)** from the [latest release](../../releases/latest).
 2. Run it, choose whether you want a desktop shortcut, and press **Install**. No admin rights needed.
 3. Piano Player opens when it's done. Next time, open it from the Start menu or the desktop shortcut.
 
@@ -78,7 +78,7 @@ Piano Player checks GitHub for a new version each time it opens. When there is o
 
 If you use the portable exe from a folder Windows won't let it write to (like Program Files), you get a **Download Manually** button instead.
 
-> **Coming from an older version?** Your songs and settings carry over. If you're on v2.0.0, **Update & Restart** updates your portable exe; to switch to the installed app, run `PianoPlayer-Setup.exe` once (Settings → Updates & About has a link). On v1, download the installer yourself this one time.
+> **Coming from an older version?** Your songs and settings carry over. If you're on v2.0.0, **Update & Restart** updates your portable exe; to switch to the installed app, run `PianoPlayerSetup.exe` once (Settings → Updates & About has a link). On v1, download the installer yourself this one time.
 
 See [what's new](CHANGELOG.md) in each version.
 
@@ -207,7 +207,7 @@ git clone https://github.com/RainBryan/PianoPlayer.git
 cd PianoPlayer
 pip install -r requirements.txt
 python app.py              # run the app
-build\build.bat            # build dist\PianoPlayer-Setup.exe and the portable dist\PianoPlayer.exe
+build\build.bat            # build dist\PianoPlayerSetup.exe and the portable dist\PianoPlayer.exe
 ```
 
 The interface is plain HTML, CSS and JavaScript in `ui/`, with no build step. The Python side is in `bridge.py` and `core/`.

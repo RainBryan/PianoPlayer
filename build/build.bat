@@ -3,7 +3,7 @@ REM ----------------------------------------------------------------
 REM   Build Piano Player for Windows. Run from anywhere.
 REM
 REM   dist\PianoPlayer.exe        portable single exe
-REM   dist\PianoPlayer-Setup.exe  installer (needs Inno Setup 6:
+REM   dist\PianoPlayerSetup.exe  installer (needs Inno Setup 6:
 REM                               winget install JRSoftware.InnoSetup)
 REM ----------------------------------------------------------------
 
@@ -22,7 +22,7 @@ if exist build\PianoPlayer rmdir /s /q build\PianoPlayer
 if exist build\PianoPlayer-app rmdir /s /q build\PianoPlayer-app
 if exist dist\PianoPlayer.exe del /q dist\PianoPlayer.exe
 if exist dist\PianoPlayer-app rmdir /s /q dist\PianoPlayer-app
-if exist dist\PianoPlayer-Setup.exe del /q dist\PianoPlayer-Setup.exe
+if exist dist\PianoPlayerSetup.exe del /q dist\PianoPlayerSetup.exe
 
 echo.
 echo [3/5] Building the portable exe...
@@ -53,7 +53,7 @@ echo.
 echo ================================================================
 echo   SUCCESS  -  v%APPVER%
 echo     dist\PianoPlayer.exe        (portable)
-echo     dist\PianoPlayer-Setup.exe  (installer)
+echo     dist\PianoPlayerSetup.exe  (installer)
 echo ================================================================
 echo.
 goto :eof

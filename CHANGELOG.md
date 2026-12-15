@@ -6,7 +6,7 @@ Piano Player is now a real Windows app.
 
 ### New
 
-- **Installer:** `PianoPlayer-Setup.exe` installs Piano Player with a Start menu shortcut, an optional desktop shortcut, and an uninstaller in Windows Settings → Apps. It installs into your user folder, so it never asks for admin
+- **Installer:** `PianoPlayerSetup.exe` installs Piano Player with a Start menu shortcut, an optional desktop shortcut, and an uninstaller in Windows Settings → Apps. It installs into your user folder, so it never asks for admin
 - **Updates install by themselves:** in the installed app, **Update & Restart** downloads the new installer, checks its fingerprint against GitHub, installs it in the background and reopens Piano Player
 - **Uninstall keeps your songs** unless you choose to delete them
 - Settings → Updates & About shows whether you're on the installed or portable version, and links portable users to the installer
